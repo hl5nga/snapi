@@ -31,7 +31,7 @@ pub fn ensure_permission() -> bool {
 
 /// Esc 로 취소하면 None.
 pub fn select_region() -> Option<Vec<u8>> {
-    let path = std::env::temp_dir().join(format!("snaptranslate-{}.png", std::process::id()));
+    let path = std::env::temp_dir().join(format!("snapi-{}.png", std::process::id()));
     let _ = std::fs::remove_file(&path);
     std::process::Command::new("/usr/sbin/screencapture")
         .args(["-i", "-s", "-x", "-t", "png"])

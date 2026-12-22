@@ -9,18 +9,50 @@ function showEngine() {
   const ai = $("engine").value === "ai";
   for (const element of document.querySelectorAll(".ai")) element.hidden = !ai;
   for (const element of document.querySelectorAll(".apple")) element.hidden = ai;
+  showAuth();
 }
+
+// ChatGPT 만 구독 로그인을 고를 수 있다.
+function showAuth() {
+  const ai = $("engine").value === "ai";
+  const gpt = $("provider").value === "chatgpt";
+  const plan = gpt && $("chatgptAuth").value === "subscription";
+  for (const element of document.querySelectorAll(".gpt")) element.hidden = !(ai && gpt);
+  document.querySelector(".plan").hidden = !(ai && plan);
+  document.querySelector(".keyrow").hidden = !(ai && !plan);
+  const signedIn = view.chatgptSignedIn;
+  $("planStatus").textContent = t(signedIn ? "planIn" : "planOut");
+  $("planButton").textContent = signedIn ? t("signOut") : "Continue with ChatGPT";
+  $("planUsage").hidden = !signedIn;
+  $("planButton").classList.toggle("primary", !signedIn);
+}
+$("planButton").addEventListener("click", async () => {
+  $("planButton").disabled = true;
+  $("message").textContent = view.chatgptSignedIn ? "" : t("planWaiting");
+  try {
+    await invoke(view.chatgptSignedIn ? "chatgpt_sign_out" : "chatgpt_sign_in");
+    $("message").textContent = "";
+    await load();
+  } catch (error) {
+    $("message").textContent = String(error);
+  }
+  $("planButton").disabled = false;
+});
+$("planUsage").addEventListener("click", () => invoke("open_chatgpt_usage"));
+$("chatgptAuth").addEventListener("change", () => { showAuth(); save(); });
 
 function showProvider() {
   const provider = $("provider").value;
   $("model").value = models[provider];
   $("apiKey").value = "";
-  const saved = provider === "claude" ? view.hasClaudeKey : view.hasGeminiKey;
+  const saved = { claude: view.hasClaudeKey, gemini: view.hasGeminiKey, chatgpt: view.hasOpenaiKey }[provider];
   $("apiKey").placeholder = t(saved ? "keySaved" : "keyEmpty");
   $("deleteKey").hidden = !saved;
   disarmDelete();
-  const company = provider === "claude" ? "Anthropic" : "Google";
-  $("sendNote").textContent = `${saved ? "" : `! ${t("keyNeeded")} · `}${t("sendNote").replace("{company}", company)}`;
+  const company = { claude: "Anthropic", gemini: "Google", chatgpt: "OpenAI" }[provider];
+  const keyOnly = provider === "chatgpt" ? "" : ` · ${t("keyOnly")}`;
+  $("sendNote").textContent = `${saved ? "" : `! ${t("keyNeeded")} · `}${t("sendNote").replace("{company}", company)}${keyOnly}`;
+  showAuth();
 }
 
 // 실수로 지우지 않도록 두 번 눌러야 삭제한다.
@@ -51,7 +83,7 @@ function translatePage(code) {
     button.setAttribute("aria-label", t(button.dataset.i18nLabel));
     button.title = t(button.dataset.i18nLabel);
   }
-  for (const [value, name, saved] of [["claude", "Claude", view.hasClaudeKey], ["gemini", "Gemini", view.hasGeminiKey]]) {
+  for (const [value, name, saved] of [["claude", "Claude", view.hasClaudeKey], ["gemini", "Gemini", view.hasGeminiKey], ["chatgpt", "ChatGPT", view.hasOpenaiKey]]) {
     $("provider").querySelector(`[value="${value}"]`).textContent = saved ? `${name} (${t("keyMark")})` : name;
   }
   showProvider();
@@ -66,8 +98,8 @@ function showOpacity() {
 async function load() {
   view = await invoke("get_settings");
   const s = view.settings;
-  models = { claude: s.claudeModel, gemini: s.geminiModel };
-  for (const id of ["language", "theme", "resultOpacity", "uiLanguage", "engine", "provider", "textShortcut", "imageShortcut", "copyShortcut"]) $(id).value = s[id];
+  models = { claude: s.claudeModel, gemini: s.geminiModel, chatgpt: s.openaiModel };
+  for (const id of ["language", "theme", "resultOpacity", "uiLanguage", "engine", "provider", "chatgptAuth", "textShortcut", "imageShortcut", "copyShortcut"]) $(id).value = s[id];
   $("autostart").checked = view.autostart;
   $("engine").querySelector('[value="apple"]').disabled = !view.appleAvailable;
   applyTheme(s.theme);
@@ -92,6 +124,8 @@ function save(apiKey = "") {
     provider: $("provider").value,
     claudeModel: models.claude,
     geminiModel: models.gemini,
+    openaiModel: models.chatgpt,
+    chatgptAuth: $("chatgptAuth").value,
     textShortcut: $("textShortcut").value,
     imageShortcut: $("imageShortcut").value,
     copyShortcut: $("copyShortcut").value,

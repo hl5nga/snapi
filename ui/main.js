@@ -7,7 +7,7 @@ const $ = (id) => document.getElementById(id);
 let panel = { kind: "loading" };
 let showOriginal = localStorage.getItem("showOriginal") === "1";
 
-const ENGINES = { claude: "Claude", gemini: "Gemini" };
+const ENGINES = { claude: "Claude", gemini: "Gemini", chatgpt: "ChatGPT" };
 
 function render(next) {
   panel = next;

@@ -39,6 +39,7 @@ pub struct Config {
     pub model: String,
     pub api_key: String,
     pub language: String,
+    pub subscription: bool, // api_key 가 ChatGPT 구독 access token
 }
 
 #[derive(Clone, Default, Serialize, Debug, PartialEq)]
@@ -118,6 +119,88 @@ fn gemini_body(input: &Input, system: &str) -> Value {
     })
 }
 
+fn openai_body(input: &Input, config: &Config, system: &str) -> Value {
+    let content = match input {
+        Input::Text(text) => json!([{ "type": "input_text", "text": text }]),
+        Input::Image(png) => json!([
+            { "type": "input_image", "image_url": format!("data:image/png;base64,{}", STANDARD.encode(png)) },
+            { "type": "input_text", "text": "Translate the text in this image." }
+        ]),
+    };
+    let mut body = json!({
+        "model": config.model,
+        "instructions": system,
+        "input": [{ "role": "user", "content": content }],
+        "store": false
+    });
+    if config.subscription {
+        body["stream"] = json!(true); // 구독 방식은 스트리밍만 받는다
+    }
+    body
+}
+
+/// 스트리밍 응답(SSE)을 모은다. response.completed 를 받아야 성공이다.
+fn stream_text(events: &str) -> Result<(String, bool), String> {
+    let mut text = String::new();
+    for data in events.lines().filter_map(|l| l.strip_prefix("data:")) {
+        let Ok(event) = serde_json::from_str::<Value>(data.trim()) else {
+            continue;
+        };
+        match event["type"].as_str().unwrap_or("") {
+            "response.output_text.delta" => text.push_str(event["delta"].as_str().unwrap_or("")),
+            "response.completed" if !text.is_empty() => return Ok((text, false)),
+            "response.incomplete" if !text.is_empty() => return Ok((text, true)),
+            "response.failed" | "error" => {
+                let code = event["response"]["error"]["code"].as_str().or_else(|| event["code"].as_str()).unwrap_or("");
+                return Err(plan_error(code));
+            }
+            _ => {}
+        }
+    }
+    Err(tr(
+        "응답이 중간에 끊겼습니다. 다시 시도하세요.",
+        "The response was cut off. Try again.",
+        "Phản hồi bị gián đoạn. Hãy thử lại.",
+    )
+    .into())
+}
+
+fn plan_error(code: &str) -> String {
+    match code {
+        "subscription_sharing_usage_limit_exceeded" => tr(
+            "ChatGPT 요금제 사용 한도를 다 썼습니다. 설정의 ‘사용량 관리’에서 확인하세요.",
+            "You reached your ChatGPT plan limit. Check Manage usage in Settings.",
+            "Bạn đã hết hạn mức gói ChatGPT. Xem Quản lý mức dùng trong Cài đặt.",
+        )
+        .into(),
+        "subscription_sharing_user_not_eligible" => tr(
+            "이 ChatGPT 계정은 구독 사용을 지원하지 않습니다. API 키 방식을 쓰세요.",
+            "This ChatGPT account can’t share its plan. Use an API key instead.",
+            "Tài khoản ChatGPT này không chia sẻ được gói. Hãy dùng khóa API.",
+        )
+        .into(),
+        other => {
+            let label = tr("ChatGPT 오류", "ChatGPT error", "Lỗi ChatGPT");
+            format!("{label}: {other}")
+        }
+    }
+}
+
+/// 구독에서 고를 수 있는 모델 이름. 모델이 거절됐을 때 알려준다.
+async fn plan_models(client: &reqwest::Client, token: &str) -> String {
+    let body: Value = match client.get("https://api.openai.com/v1/models").bearer_auth(token).send().await {
+        Ok(response) => response.json().await.unwrap_or(Value::Null),
+        Err(_) => return String::new(),
+    };
+    let list = body["models"].as_array().or_else(|| body["data"].as_array());
+    list.into_iter()
+        .flatten()
+        .filter(|m| m["visibility"] == "list")
+        .filter_map(|m| m["slug"].as_str().or_else(|| m["id"].as_str()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// 답변 본문과, 길이 제한으로 잘렸는지 여부
 fn reply_text(provider: Provider, response: &Value) -> Result<(String, bool), String> {
     let (blocks, truncated) = match provider {
@@ -125,6 +208,7 @@ fn reply_text(provider: Provider, response: &Value) -> Result<(String, bool), St
             &response["content"],
             response["stop_reason"] == "max_tokens",
         ),
+        Provider::ChatGpt => return openai_text(response),
         Provider::Gemini => {
             let candidate = &response["candidates"][0];
             (
@@ -133,10 +217,22 @@ fn reply_text(provider: Provider, response: &Value) -> Result<(String, bool), St
             )
         }
     };
-    let text: String = blocks
+    collect(blocks.as_array().into_iter().flatten(), truncated)
+}
+
+fn openai_text(response: &Value) -> Result<(String, bool), String> {
+    let parts = response["output"]
         .as_array()
         .into_iter()
         .flatten()
+        .filter(|item| item["type"] == "message")
+        .filter_map(|item| item["content"].as_array())
+        .flatten();
+    collect(parts, response["status"] == "incomplete")
+}
+
+fn collect<'a>(blocks: impl Iterator<Item = &'a Value>, truncated: bool) -> Result<(String, bool), String> {
+    let text: String = blocks
         .filter(|b| b["thought"] != true)
         .filter_map(|b| b["text"].as_str())
         .collect();
@@ -159,6 +255,10 @@ pub async fn translate(input: Input, config: Config) -> Result<Translation, Fail
         .map_err(|e| e.to_string())?;
 
     let request = match config.provider {
+        Provider::ChatGpt => client
+            .post("https://api.openai.com/v1/responses")
+            .bearer_auth(&config.api_key)
+            .json(&openai_body(&input, &config, &system)),
         Provider::Claude => client
             .post("https://api.anthropic.com/v1/messages")
             .header("x-api-key", &config.api_key)
@@ -199,7 +299,28 @@ pub async fn translate(input: Input, config: Config) -> Result<Translation, Fail
             .to_string()
         })?;
     let status = response.status();
+    if config.subscription && status.is_success() {
+        let events = response.text().await.map_err(|e| e.to_string())?;
+        let (text, truncated) = stream_text(&events)?;
+        return Ok(Translation {
+            truncated,
+            ..split_reply(&input, &text)
+        });
+    }
     let body: Value = response.json().await.unwrap_or(Value::Null);
+    if !status.is_success() && config.subscription {
+        let code = status.as_u16();
+        let detail = body["error"]["message"].as_str().or_else(|| body["detail"].as_str()).unwrap_or("");
+        let error = body["error"]["code"].as_str().unwrap_or("");
+        let message = if error.starts_with("subscription_sharing") {
+            plan_error(error)
+        } else if matches!(code, 400 | 404) {
+            format!("{}\n{}: {}", api_error(code, detail), tr("쓸 수 있는 모델", "Available models", "Mô hình dùng được"), plan_models(&client, &config.api_key).await)
+        } else {
+            plan_error(&format!("{code} {detail}"))
+        };
+        return Err(Failure { message, fix: Some(Fix::Settings) });
+    }
     if !status.is_success() {
         let detail = body["error"]["message"].as_str().unwrap_or("");
         let code = status.as_u16();
@@ -285,6 +406,20 @@ mod tests {
         assert!(api_error(401, "x").contains("API 키"));
         assert!(api_error(429, "x").contains("한도"));
         assert!(api_error(400, "bad model").ends_with("bad model"));
+    }
+
+    #[test]
+    fn openai_reply_and_stream_are_read() {
+        let v = json!({ "status": "completed", "output": [
+            { "type": "reasoning" },
+            { "type": "message", "content": [{ "type": "output_text", "text": "안녕" }] } ] });
+        assert_eq!(reply_text(Provider::ChatGpt, &v).unwrap(), ("안녕".into(), false));
+
+        let ok = "event: x\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"안\"}\n\ndata: {\"type\":\"response.completed\"}\n";
+        assert_eq!(stream_text(ok).unwrap(), ("안".into(), false));
+        assert!(stream_text("data: {\"type\":\"response.output_text.delta\",\"delta\":\"안\"}\n").is_err());
+        let limit = "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"subscription_sharing_usage_limit_exceeded\"}}}";
+        assert!(stream_text(limit).is_err());
     }
 
     #[test]

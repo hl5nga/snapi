@@ -1,5 +1,6 @@
 mod apple;
 mod capture;
+mod chatgpt;
 mod clip;
 mod i18n;
 mod selection;
@@ -162,9 +163,9 @@ fn show_settings_for(app: &AppHandle, pane: &'static str, message: String) {
 
 fn missing_key_notice(app: &AppHandle) {
     let message = tr(
-        "API 키를 입력하세요. 번역 엔진이 AI 모델로 되어 있습니다.",
-        "Enter an API key. The translation engine is set to AI model.",
-        "Hãy nhập khóa API. Công cụ dịch đang là Mô hình AI.",
+        "API 키를 입력하거나 로그인하세요. 번역 엔진이 AI 모델로 되어 있습니다.",
+        "Enter an API key or sign in. The translation engine is set to AI model.",
+        "Hãy nhập khóa API hoặc đăng nhập. Công cụ dịch đang là Mô hình AI.",
     );
     show_settings_for(app, "translate", message.into());
 }
@@ -178,6 +179,14 @@ fn take_notice(state: State<AppState>) -> Option<Notice> {
 fn api_key_or_settings(app: &AppHandle, settings: &Settings) -> Option<String> {
     if settings.engine == Engine::Apple {
         return Some(String::new());
+    }
+    if settings.uses_subscription() {
+        // access token 은 요청 직전에 받아 온다.
+        if chatgpt::signed_in() {
+            return Some(String::new());
+        }
+        missing_key_notice(app);
+        return None;
     }
     let key = keychain::read(settings.provider);
     if key.is_empty() {
@@ -203,16 +212,16 @@ fn start(app: &AppHandle, action: Action) {
     match action {
         Action::Text if !selection::ensure_permission() => {
             return show_failure(app, tr(
-                "선택한 텍스트를 읽을 수 없습니다.\n개인정보 보호 및 보안 > 기기 제어 및 데이터 접근(이전 macOS: 손쉬운 사용)에서 SnapTranslate를 허용하세요.",
-                "Can’t read the selected text.\nAllow SnapTranslate in Privacy & Security > Device Control and Data Access (Accessibility on older macOS).",
-                "Không đọc được văn bản đã chọn.\nHãy cho phép SnapTranslate trong Quyền riêng tư & Bảo mật > Điều khiển thiết bị và truy cập dữ liệu (macOS cũ: Trợ năng).",
+                "선택한 텍스트를 읽을 수 없습니다.\n개인정보 보호 및 보안 > 기기 제어 및 데이터 접근(이전 macOS: 손쉬운 사용)에서 Snapi를 허용하세요.",
+                "Can’t read the selected text.\nAllow Snapi in Privacy & Security > Device Control and Data Access (Accessibility on older macOS).",
+                "Không đọc được văn bản đã chọn.\nHãy cho phép Snapi trong Quyền riêng tư & Bảo mật > Điều khiển thiết bị và truy cập dữ liệu (macOS cũ: Trợ năng).",
             ), Some(Fix::Accessibility));
         }
         Action::Image | Action::Copy if !capture::ensure_permission() => {
             return show_failure(app, tr(
-                "화면을 캡처할 수 없습니다.\n개인정보 보호 및 보안 > 화면 및 시스템 오디오 녹음에서 SnapTranslate를 허용한 뒤 앱을 다시 실행하세요.",
-                "Can’t capture the screen.\nAllow SnapTranslate in Privacy & Security > Screen & System Audio Recording, then restart the app.",
-                "Không chụp được màn hình.\nHãy cho phép SnapTranslate trong Quyền riêng tư & Bảo mật > Bản ghi âm thanh hệ thống & màn hình rồi mở lại ứng dụng.",
+                "화면을 캡처할 수 없습니다.\n개인정보 보호 및 보안 > 화면 및 시스템 오디오 녹음에서 Snapi를 허용한 뒤 앱을 다시 실행하세요.",
+                "Can’t capture the screen.\nAllow Snapi in Privacy & Security > Screen & System Audio Recording, then restart the app.",
+                "Không chụp được màn hình.\nHãy cho phép Snapi trong Quyền riêng tư & Bảo mật > Bản ghi âm thanh hệ thống & màn hình rồi mở lại ứng dụng.",
             ), Some(Fix::Screen));
         }
         _ => {}
@@ -329,6 +338,7 @@ async fn translate_and_show(
         (Engine::Apple, _) => "apple",
         (Engine::Ai, Provider::Claude) => "claude",
         (Engine::Ai, Provider::Gemini) => "gemini",
+        (Engine::Ai, Provider::ChatGpt) => "chatgpt",
     };
     let result = match settings.engine {
         Engine::Apple => {
@@ -338,13 +348,21 @@ async fn translate_and_show(
                 .unwrap_or_else(|e| Err(e.to_string().into()))
         }
         Engine::Ai => {
-            let config = Config {
-                provider: settings.provider,
-                model: settings.model().trim().to_string(),
-                api_key,
-                language: settings.language.clone(),
-            };
-            translator::translate(input, config).await
+            let subscription = settings.uses_subscription();
+            let key = if subscription { chatgpt::access_token().await } else { Ok(api_key) };
+            match key {
+                Ok(api_key) => {
+                    let config = Config {
+                        provider: settings.provider,
+                        model: settings.model().trim().to_string(),
+                        api_key,
+                        language: settings.language.clone(),
+                        subscription,
+                    };
+                    translator::translate(input, config).await
+                }
+                Err(message) => Err(Failure { message, fix: Some(Fix::Settings) }),
+            }
         }
     };
 
@@ -491,6 +509,25 @@ fn delete_api_key(provider: Provider) -> Result<(), String> {
     keychain::delete(provider)
 }
 
+#[tauri::command]
+async fn chatgpt_sign_in(app: AppHandle) -> Result<(), String> {
+    let result = chatgpt::sign_in().await;
+    show_settings(&app); // 브라우저에서 돌아온다
+    result
+}
+
+#[tauri::command]
+async fn chatgpt_sign_out() {
+    chatgpt::sign_out().await;
+}
+
+#[tauri::command]
+fn open_chatgpt_usage() {
+    let _ = std::process::Command::new("/usr/bin/open")
+        .arg("https://chatgpt.com/settings/usage")
+        .status();
+}
+
 /// 단축키를 녹화하는 동안에는 전역 단축키를 끈다.
 #[tauri::command]
 fn pause_shortcuts(app: AppHandle) {
@@ -543,6 +580,8 @@ struct SettingsView {
     settings: Settings,
     has_claude_key: bool,
     has_gemini_key: bool,
+    has_openai_key: bool,
+    chatgpt_signed_in: bool,
     autostart: bool,
     apple_available: bool,
     first_run: bool,
@@ -560,6 +599,8 @@ fn get_settings(app: AppHandle, state: State<AppState>) -> SettingsView {
         settings: state.settings.lock().unwrap().clone(),
         has_claude_key: !keychain::read(Provider::Claude).is_empty(),
         has_gemini_key: !keychain::read(Provider::Gemini).is_empty(),
+        has_openai_key: !keychain::read(Provider::ChatGpt).is_empty(),
+        chatgpt_signed_in: chatgpt::signed_in(),
         autostart: app.autolaunch().is_enabled().unwrap_or(false),
         apple_available: apple::available(),
         first_run: !state.path.exists(), // 한 번이라도 저장하면 안내를 다시 띄우지 않는다
@@ -647,7 +688,7 @@ fn tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let quit = shortcut_item(
         app,
         "quit",
-        tr("SnapTranslate 종료", "Quit SnapTranslate", "Thoát SnapTranslate"),
+        tr("Snapi 종료", "Quit Snapi", "Thoát Snapi"),
         "Super+KeyQ",
     )?;
     let first = PredefinedMenuItem::separator(app)?;
@@ -671,7 +712,7 @@ fn set_language(app: &AppHandle, language: &str) {
 fn set_titles(app: &AppHandle) -> tauri::Result<()> {
     for (label, title) in [
         ("main", tr("번역", "Translation", "Bản dịch")),
-        ("settings", tr("SnapTranslate 설정", "SnapTranslate Settings", "Cài đặt SnapTranslate")),
+        ("settings", tr("Snapi 설정", "Snapi Settings", "Cài đặt Snapi")),
     ] {
         if let Some(window) = app.get_webview_window(label) {
             window.set_title(title)?;
@@ -737,7 +778,7 @@ fn get_appearance(state: State<AppState>) -> Appearance {
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     TrayIconBuilder::with_id(TRAY)
         .icon_templated(tauri::include_image!("icons/tray.png"))
-        .tooltip("SnapTranslate")
+        .tooltip("Snapi")
         .menu(&tray_menu(app)?)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "text" => start(app, Action::Text),
@@ -776,7 +817,10 @@ pub fn run() {
             fit_height,
             capture_area,
             delete_api_key,
-            take_notice
+            take_notice,
+            chatgpt_sign_in,
+            chatgpt_sign_out,
+            open_chatgpt_usage
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
@@ -786,8 +830,12 @@ pub fn run() {
             let first_run = !path.exists();
             let settings = Settings::load(&path);
             let handle = app.handle().clone();
-            let needs_key =
-                settings.engine == Engine::Ai && keychain::read(settings.provider).is_empty();
+            let needs_key = settings.engine == Engine::Ai
+                && if settings.uses_subscription() {
+                    !chatgpt::signed_in()
+                } else {
+                    keychain::read(settings.provider).is_empty()
+                };
             app.manage(AppState {
                 path,
                 settings: Mutex::new(settings.clone()),
@@ -823,5 +871,5 @@ pub fn run() {
             }
         })
         .run(tauri::generate_context!())
-        .expect("SnapTranslate 실행 실패");
+        .expect("Snapi 실행 실패");
 }

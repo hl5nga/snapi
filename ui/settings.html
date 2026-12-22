@@ -86,13 +86,28 @@
         <select id="provider">
           <option value="claude">Claude</option>
           <option value="gemini">Gemini</option>
+          <option value="chatgpt">ChatGPT</option>
         </select>
+      </div>
+      <div class="row ai gpt">
+        <label for="chatgptAuth" data-i18n="authMode">인증 방식</label>
+        <select id="chatgptAuth">
+          <option value="key" data-i18n="apiKey">API 키</option>
+          <option value="subscription" data-i18n="authPlan">ChatGPT 구독 로그인</option>
+        </select>
+      </div>
+      <div class="row ai gpt plan">
+        <div><span id="planStatus"></span><small data-i18n="planNote"></small></div>
+        <div class="status">
+          <button type="button" id="planUsage" data-i18n="planUsage">사용량 관리</button>
+          <button type="button" id="planButton" class="primary"></button>
+        </div>
       </div>
       <div class="row ai">
         <label for="model" data-i18n="model">모델</label>
         <input id="model" spellcheck="false">
       </div>
-      <div class="row ai">
+      <div class="row ai keyrow">
         <div><label for="apiKey" data-i18n="apiKey">API 키</label><small id="sendNote"></small></div>
         <div class="status">
           <input id="apiKey" type="password" autocomplete="off">

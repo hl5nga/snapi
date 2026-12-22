@@ -63,7 +63,7 @@ func write(_ pixels: Int, _ path: String) {
     try! render(pixels).write(to: URL(fileURLWithPath: path))
 }
 
-let set = FileManager.default.temporaryDirectory.appendingPathComponent("SnapTranslate.iconset")
+let set = FileManager.default.temporaryDirectory.appendingPathComponent("Snapi.iconset")
 try! FileManager.default.createDirectory(at: set, withIntermediateDirectories: true)
 for size in [16, 32, 128, 256, 512] {
     write(size, set.appendingPathComponent("icon_\(size)x\(size).png").path)

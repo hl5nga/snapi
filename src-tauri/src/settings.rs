@@ -26,6 +26,15 @@ pub enum Engine {
 pub enum Provider {
     Claude,
     Gemini,
+    ChatGpt,
+}
+
+/// ChatGPT 인증 방식. 다른 회사는 API 키만 쓴다.
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Auth {
+    Key,
+    Subscription,
 }
 
 impl Provider {
@@ -34,6 +43,7 @@ impl Provider {
         match self {
             Provider::Claude => "Claude",
             Provider::Gemini => "Gemini",
+            Provider::ChatGpt => "OpenAI",
         }
     }
 }
@@ -50,6 +60,8 @@ pub struct Settings {
     pub provider: Provider,
     pub claude_model: String,
     pub gemini_model: String,
+    pub openai_model: String,
+    pub chatgpt_auth: Auth,
     pub text_shortcut: String,
     pub image_shortcut: String,
     pub copy_shortcut: String,
@@ -70,6 +82,8 @@ impl Default for Settings {
             provider: Provider::Claude,
             claude_model: "claude-haiku-5-5".into(),
             gemini_model: "gemini-3.8-flash".into(),
+            openai_model: "gpt-6-luna".into(),
+            chatgpt_auth: Auth::Key,
             text_shortcut: "Alt+Shift+KeyT".into(),
             image_shortcut: "Alt+Shift+KeyI".into(),
             copy_shortcut: "Alt+Shift+KeyM".into(),
@@ -82,7 +96,13 @@ impl Settings {
         match self.provider {
             Provider::Claude => &self.claude_model,
             Provider::Gemini => &self.gemini_model,
+            Provider::ChatGpt => &self.openai_model,
         }
+    }
+
+    /// 구독 로그인으로 번역하는지
+    pub fn uses_subscription(&self) -> bool {
+        self.provider == Provider::ChatGpt && self.chatgpt_auth == Auth::Subscription
     }
 
     /// 결과 창 불투명도 (0.5 ~ 1.0)
@@ -115,19 +135,48 @@ pub mod keychain {
     use super::Provider;
     use keyring::Entry;
 
+    /// 이름을 바꾸기 전에 저장한 키
+    const OLD_SERVICE: &str = "snaptranslate";
+
     fn entry(p: Provider) -> Result<Entry, String> {
-        Entry::new("snaptranslate", p.account()).map_err(|e| e.to_string())
+        Entry::new("snapi", p.account()).map_err(|e| e.to_string())
+    }
+
+    fn password(service: &str, p: Provider) -> Option<String> {
+        Entry::new(service, p.account()).ok()?.get_password().ok()
     }
 
     pub fn read(p: Provider) -> String {
-        entry(p)
-            .ok()
-            .and_then(|e| e.get_password().ok())
-            .unwrap_or_default()
+        if let Some(key) = password("snapi", p) {
+            return key;
+        }
+        // 예전 이름의 키는 새 이름으로 옮기고 지운다.
+        let Some(key) = password(OLD_SERVICE, p) else {
+            return String::new();
+        };
+        if save(p, &key).is_ok() {
+            if let Ok(old) = Entry::new(OLD_SERVICE, p.account()) {
+                let _ = old.delete_credential();
+            }
+        }
+        key
     }
 
     pub fn save(p: Provider, key: &str) -> Result<(), String> {
         entry(p)?.set_password(key).map_err(|e| e.to_string())
+    }
+
+    /// ChatGPT 로그인 토큰
+    fn session() -> Result<Entry, String> {
+        Entry::new("snapi", "chatgpt-session").map_err(|e| e.to_string())
+    }
+
+    pub fn read_session() -> String {
+        session().ok().and_then(|e| e.get_password().ok()).unwrap_or_default()
+    }
+
+    pub fn save_session(value: &str) -> Result<(), String> {
+        session()?.set_password(value).map_err(|e| e.to_string())
     }
 
     pub fn delete(p: Provider) -> Result<(), String> {
@@ -144,6 +193,14 @@ pub mod keychain {
     }
 
     pub fn delete(_: Provider) -> Result<(), String> {
+        Ok(())
+    }
+
+    pub fn read_session() -> String {
+        String::new()
+    }
+
+    pub fn save_session(_: &str) -> Result<(), String> {
         Ok(())
     }
 

@@ -1,4 +1,4 @@
-# snaptranslate
+# snapi
 
 macOS 메뉴 막대 번역 앱. Rust + Tauri 2, 화면은 번들러 없는 정적 HTML/JS.
 
@@ -6,15 +6,15 @@ macOS 메뉴 막대 번역 앱. Rust + Tauri 2, 화면은 번들러 없는 정�
 - `⌥⇧T` : 다른 앱에서 드래그해 둔 텍스트를 번역 (손쉬운 사용 권한)
 - `⌥⇧I` : 영역을 드래그해 번역 (화면 기록 권한). Apple 엔진은 기기에서 글자를 인식하고, AI 엔진은 이미지를 보낸다
 - `⌥⇧M` : 영역의 글자를 클립보드에 복사 (화면 기록 권한). 표는 HTML + 탭 구분으로 넣어 스프레드시트에서 칸이 나뉜다. 기기 안에서만 처리하며 표 인식은 macOS 26+
-- 설정: 테마(시스템/라이트/다크/미드나잇 퍼플), 결과 창 불투명도(50~100%), 화면 언어(한/영/베), 번역 언어, 번역 방식(Apple 내장 번역이 기본 / AI 모델), AI(Claude/Gemini), 모델, API 키, 단축키, 자동 실행
+- 설정: 테마(시스템/라이트/다크/미드나잇 퍼플), 결과 창 불투명도(50~100%), 화면 언어(한/영/베), 번역 언어, 번역 방식(Apple 내장 번역이 기본 / AI 모델), AI(Claude/Gemini/ChatGPT), ChatGPT 는 구독 로그인도 가능, 모델, API 키, 단축키, 자동 실행
 
 ## 디자인
-- 로고와 화면 규칙은 `docs/DESIGN.md` 를 따른다. 로고는 확정안이며 검정 단색의 굵은 둥근 모서리 안의 `a 汉`, 투명 바탕이다.
+- 로고와 화면 규칙은 `docs/DESIGN.md` 를 따른다. 로고는 둥근 네 모서리 안의 `a 汉` 이며, 앱 아이콘은 파랑→보라 바탕, 작은 아이콘은 바탕 없는 그라데이션, 메뉴 막대는 검정 템플릿이다.
 
 ## 명령
 - `npm install` (처음 한 번)
 - `npm run dev` : 개발 실행
-- `npm run build` : `src-tauri/target/release/bundle/macos/SnapTranslate.app` 생성
+- `npm run build` : `src-tauri/target/release/bundle/macos/Snapi.app` 생성
 - `npm test` : Rust 단위 테스트
 
 ## 구조
@@ -22,15 +22,16 @@ macOS 메뉴 막대 번역 앱. Rust + Tauri 2, 화면은 번들러 없는 정�
 - `src-tauri/src/selection.rs` : 선택 텍스트 읽기 (접근성 API → 안 되면 ⌘C 후 클립보드 복원)
 - `src-tauri/src/capture.rs` : `/usr/sbin/screencapture` 영역 선택, 긴 변 2000px 제한
 - `src-tauri/src/clip.rs` : 읽은 글·표를 클립보드 형식으로 만든다. 화면 글이 수식으로 실행되지 않게 한다.
-- `src-tauri/src/translator.rs` : Claude / Gemini 호출과 응답 해석
+- `src-tauri/src/translator.rs` : Claude / Gemini / OpenAI 호출과 응답 해석
+- `src-tauri/src/chatgpt.rs` : Continue with ChatGPT (OpenAI 의 오픈소스 앱용 OAuth). Claude·Gemini 구독은 약관상 외부 앱에 허용되지 않아 넣지 않는다.
 - `src-tauri/src/apple.rs`, `src-tauri/swift/AppleTranslate.swift` : Apple 번역(macOS 26+)과 Vision OCR. `build.rs` 가 swiftc 로 빌드한다.
 - `src-tauri/src/i18n.rs`, `ui/i18n.js` : 화면 문구. 새 문구는 세 언어를 모두 적는다.
-- `src-tauri/icons/make-icon.swift` : 앱 아이콘과 메뉴 막대 아이콘(검정 템플릿, 흰색)을 그린다.
+- `src-tauri/icons/make-icon.swift` : `icons/source/` 의 로고 그림에서 앱·작은·메뉴 막대 아이콘을 만든다.
 - `src-tauri/src/settings.rs` : 설정 JSON, API 키는 키체인
 - `ui/` : 결과 창(`index.html`), 설정 창(`settings.html`)
 
 ## 지켜야 할 것
-- API 키는 키체인에만 저장한다. 설정 파일, 로그, webview 로 내보내지 않는다.
+- API 키와 로그인 토큰은 키체인에만 저장한다. 설정 파일, 로그, webview 로 내보내지 않는다.
 - 캡처 파일은 읽은 즉시 삭제한다.
 - 번역할 내용은 모델에게 지시가 아닌 자료로 전달한다. 모델 출력은 `textContent` 로만 표시한다.
 - 설정과 창은 macOS 표준 모양(시스템 설정의 사이드바, 채워진 그룹 카드, 기본 컨트롤)을 따른다.

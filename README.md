@@ -1,12 +1,12 @@
-# SnapTranslate
+# Snapi
 
-<img src="src-tauri/icons/icon.png" width="128" alt="SnapTranslate 로고">
+<img src="src-tauri/icons/icon.png" width="128" alt="Snapi 로고">
 
 선택한 텍스트나 화면 영역을 번역하는 macOS 메뉴 막대 앱. 화면 언어는 한국어, 영어, 베트남어.
 
 번역 엔진은 두 가지다.
 - **Apple 내장** (macOS 26 이상의 기본값): API 키 없이 기기에서 처리한다. 언어팩은 시스템 설정 > 일반 > 언어 및 지역 > 번역 언어에서 내려받는다.
-- **AI 모델** (Claude, Gemini): API 키가 필요하고, 선택한 텍스트와 이미지가 해당 회사로 전송된다. macOS 13~25 에서는 이 방식만 쓸 수 있다.
+- **AI 모델** (Claude, Gemini, ChatGPT): API 키가 필요하고 (ChatGPT 는 구독 로그인도 가능), 선택한 텍스트와 이미지가 해당 회사로 전송된다. macOS 13~25 에서는 이 방식만 쓸 수 있다.
 
 ## 준비
 - Xcode Command Line Tools: `xcode-select --install`
@@ -17,8 +17,8 @@
 ```bash
 npm install
 npm run build
-cp -R src-tauri/target/release/bundle/macos/SnapTranslate.app /Applications/
-open /Applications/SnapTranslate.app
+cp -R src-tauri/target/release/bundle/macos/Snapi.app /Applications/
+open /Applications/Snapi.app
 ```
 
 ## 권한
@@ -46,3 +46,9 @@ open /Applications/SnapTranslate.app
 - 설정은 일반(화면 언어, 테마, 결과 창 불투명도, 로그인 시 열기), 번역, 단축키, 권한으로 나뉘며 바꾸는 즉시 적용된다.
 - 선택한 글을 바로 읽지 못하는 앱에서는 ⌘C 로 읽은 뒤 클립보드를 되돌린다.
 - API 키는 키체인에만 저장하며 설정에서 삭제할 수 있다.
+
+## ChatGPT 구독 로그인
+설정 > 번역에서 AI > ChatGPT, 인증 방식 > ChatGPT 구독 로그인을 고르고 "Continue with ChatGPT" 를 누른다.
+OpenAI 가 [오픈소스·로컬 앱용](https://developers.openai.com/siwc/token-sharing-open-source)으로 제공하는 방식이며,
+계정이나 OpenAI 의 프로그램 상태에 따라 쓸 수 없을 수 있다. 사용량은 ChatGPT 요금제 한도에서 차감된다.
+Claude, Gemini 는 외부 앱의 구독 로그인을 허용하지 않아 API 키만 지원한다.
