@@ -1,6 +1,6 @@
 {
   "identifier": "default",
   "description": "두 창에서 사용하는 최소 권한. 앱 명령은 Rust 쪽에서만 처리한다.",
-  "windows": ["main", "settings"],
+  "windows": ["main", "settings", "capture"],
   "permissions": ["core:default", "core:window:allow-hide", "core:window:allow-start-dragging"]
 }

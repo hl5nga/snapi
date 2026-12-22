@@ -16,7 +16,7 @@ impl UiLanguage {
         preferred_locale().map_or(Self::En, |code| Self::from_code(&code))
     }
 
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
     fn from_code(code: &str) -> Self {
         match code.split('-').next() {
             Some("ko") => Self::Ko,
@@ -41,7 +41,15 @@ fn preferred_locale() -> Option<String> {
             .firstObject()
             .map(|code| code.to_string())
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        let mut name = [0u16; 85];
+        let length = unsafe {
+            windows_sys::Win32::Globalization::GetUserDefaultLocaleName(name.as_mut_ptr(), name.len() as i32)
+        };
+        (length > 1).then(|| String::from_utf16_lossy(&name[..length as usize - 1]))
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     None
 }
 

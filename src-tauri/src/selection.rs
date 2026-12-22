@@ -1,8 +1,15 @@
-//! 앞에 있는 앱에서 드래그해 둔 텍스트를 읽는다. 손쉬운 사용 권한이 필요하다.
+//! 앞에 있는 앱에서 드래그해 둔 텍스트를 읽는다. macOS 는 손쉬운 사용 권한이 필요하다.
 //! 1) 접근성 API (클립보드를 건드리지 않음) 2) 안 되면 ⌘C 후 클립보드 복원.
+//! Windows 는 Ctrl+C 방식만 쓴다.
 
 #[cfg(target_os = "macos")]
 pub use mac::{copy_text, ensure_permission, has_permission, origin, read, replace};
+
+#[cfg(windows)]
+#[path = "windows/selection.rs"]
+mod win;
+#[cfg(windows)]
+pub use win::{copy_text, ensure_permission, has_permission, origin, read, replace};
 
 /// 글을 선택했던 곳. editable 이 None 이면 알 수 없음.
 #[derive(Clone, Debug)]
@@ -12,21 +19,21 @@ pub struct Origin {
     pub editable: Option<bool>,
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn origin() -> Option<Origin> {
     None
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn replace(_: i32, _: &str, _: &str) -> bool {
     false
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn copy_text(_: &str) {}
 
 /// 붙여 넣을 글은 원래 선택의 앞뒤 공백·줄바꿈을 그대로 둔다.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 fn keep_edges(original: &str, replacement: &str) -> String {
     let start = original.len() - original.trim_start().len();
     let end = original.trim_end().len();
@@ -42,17 +49,17 @@ mod tests {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn ensure_permission() -> bool {
     false
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn has_permission() -> bool {
     false
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn read() -> Option<String> {
     None
 }

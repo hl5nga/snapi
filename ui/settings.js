@@ -3,6 +3,7 @@ const { listen } = window.__TAURI__.event;
 const $ = (id) => document.getElementById(id);
 
 let view;          // Rust 에서 받은 설정
+let mac = true;
 let models = {};   // 제공자별 모델 이름
 
 function showEngine() {
@@ -95,7 +96,15 @@ function showOpacity() {
   $("opacityValue").textContent = `${$("resultOpacity").value}%`;
 }
 
+// Windows 에는 없는 기능을 숨기고 단축키 기본값을 바꾼다.
+function showPlatform(value) {
+  mac = value;
+  document.documentElement.classList.toggle("windows", !mac);
+  if (!mac) Object.assign(DEFAULTS, { textShortcut: "Control+Alt+KeyT", imageShortcut: "Control+Alt+KeyI" });
+}
+
 async function load() {
+  showPlatform((await invoke("get_appearance")).mac);
   view = await invoke("get_settings");
   const s = view.settings;
   models = { claude: s.claudeModel, gemini: s.geminiModel, chatgpt: s.openaiModel };
@@ -106,6 +115,7 @@ async function load() {
   $("welcome").hidden = !view.firstRun;
   // Apple 번역을 쓸 수 없으면 API 키를 안내한다.
   $("welcome2").dataset.i18n = view.appleAvailable ? "welcome2" : "welcome2Ai";
+  $("welcome3").dataset.i18n = mac ? "welcome3" : "welcome3Win";
   showOpacity();
   showEngine();
   translatePage(s.uiLanguage);
@@ -211,8 +221,10 @@ let recording = null;
 function prettyShortcut(value) {
   const parts = value.split("+");
   const code = parts.pop();
-  const symbols = MODIFIERS.filter(([name]) => parts.includes(name)).map(([, symbol]) => symbol);
-  return symbols.join("") + (KEYS[code] ?? code.replace(/^(Key|Digit)/, ""));
+  const held = MODIFIERS.filter(([name]) => parts.includes(name));
+  const key = KEYS[code] ?? code.replace(/^(Key|Digit)/, "");
+  if (mac) return held.map(([, symbol]) => symbol).join("") + key;
+  return [...held.map(([name]) => ({ Control: "Ctrl", Super: "Win" })[name] ?? name), key].join("+");
 }
 
 function showShortcut(input) {

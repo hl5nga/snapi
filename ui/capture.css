@@ -1,0 +1,3 @@
+/* Windows 영역 선택 창 */
+html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: rgba(0, 0, 0, 0.25); cursor: crosshair; user-select: none; }
+#box { position: fixed; border: 1px solid #fff; outline: 1px solid #2f6bff; background: rgba(255, 255, 255, 0.12); }

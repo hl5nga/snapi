@@ -1,4 +1,10 @@
-//! 영역 캡처. macOS 기본 screencapture 의 드래그 선택을 사용한다.
+//! 영역 캡처. macOS 는 기본 screencapture 의 드래그 선택, Windows 는 자체 선택 창을 쓴다.
+
+use tauri::AppHandle;
+
+#[cfg(windows)]
+#[path = "windows/capture.rs"]
+pub mod win;
 
 const MAX_PIXEL: u32 = 2000;
 
@@ -16,7 +22,7 @@ pub fn has_permission() -> bool {
         CGPreflightScreenCaptureAccess()
     }
     #[cfg(not(target_os = "macos"))]
-    false
+    cfg!(windows)
 }
 
 /// 화면 기록 권한 확인. 없으면 시스템 요청 창을 띄운다.
@@ -26,11 +32,12 @@ pub fn ensure_permission() -> bool {
         CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess()
     }
     #[cfg(not(target_os = "macos"))]
-    false
+    cfg!(windows)
 }
 
 /// Esc 로 취소하면 None.
-pub fn select_region() -> Option<Vec<u8>> {
+#[cfg(not(windows))]
+pub fn select_region(_: &AppHandle) -> Option<Vec<u8>> {
     let path = std::env::temp_dir().join(format!("snapi-{}.png", std::process::id()));
     let _ = std::fs::remove_file(&path);
     std::process::Command::new("/usr/sbin/screencapture")
@@ -41,6 +48,14 @@ pub fn select_region() -> Option<Vec<u8>> {
     let data = std::fs::read(&path).ok();
     let _ = std::fs::remove_file(&path); // 캡처 파일은 바로 삭제
     data.map(downscale)
+}
+
+/// Esc 로 취소하면 None.
+#[cfg(windows)]
+pub fn select_region(app: &AppHandle) -> Option<Vec<u8>> {
+    let mut png = std::io::Cursor::new(Vec::new());
+    win::select(app)?.write_to(&mut png, image::ImageFormat::Png).ok()?;
+    Some(downscale(png.into_inner()))
 }
 
 /// 전송 용량과 비용을 줄이기 위해 긴 변을 제한한다.

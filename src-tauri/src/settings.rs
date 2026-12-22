@@ -40,7 +40,7 @@ pub enum Auth {
 }
 
 impl Provider {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub fn account(self) -> &'static str {
         match self {
             Provider::Claude => "Claude",
@@ -72,6 +72,12 @@ pub struct Settings {
     pub page_shortcut: String,
 }
 
+/// Windows 에서 Alt+Shift 는 입력 언어 전환이라 Ctrl+Alt 를 쓴다.
+fn shortcut(key: &str) -> String {
+    let modifiers = if cfg!(windows) { "Control+Alt" } else { "Alt+Shift" };
+    format!("{modifiers}+Key{key}")
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -95,8 +101,8 @@ impl Default for Settings {
             gemini_model: "gemini-3.8-flash".into(),
             openai_model: "gpt-6-luna".into(),
             chatgpt_auth: Auth::Key,
-            text_shortcut: "Alt+Shift+KeyT".into(),
-            image_shortcut: "Alt+Shift+KeyI".into(),
+            text_shortcut: shortcut("T"),
+            image_shortcut: shortcut("I"),
             copy_shortcut: "Alt+Shift+KeyM".into(),
             page_shortcut: "Alt+Shift+KeyH".into(),
         }
@@ -142,7 +148,7 @@ impl Settings {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub mod keychain {
     use super::Provider;
     use keyring::Entry;
@@ -196,7 +202,7 @@ pub mod keychain {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 pub mod keychain {
     use super::Provider;
 
@@ -244,8 +250,8 @@ mod tests {
         let s: Settings =
             serde_json::from_str(r#"{"language":"English","provider":"gemini"}"#).unwrap();
         assert_eq!(s.language, "English");
-        assert_eq!(s.engine, Engine::Apple);
+        assert_eq!(s.engine, if crate::apple::available() { Engine::Apple } else { Engine::Ai });
         assert_eq!(s.model(), "gemini-3.8-flash");
-        assert_eq!(s.text_shortcut, "Alt+Shift+KeyT");
+        assert_eq!(s.text_shortcut, shortcut("T"));
     }
 }

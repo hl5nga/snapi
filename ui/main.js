@@ -278,13 +278,13 @@ $("captureArea").addEventListener("click", () => invoke("capture_area"));
 $("retry").addEventListener("click", () => invoke("retry"));
 $("restart").addEventListener("click", () => invoke("restart_app"));
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" || (e.metaKey && e.code === "KeyW")) {
+  if (e.key === "Escape" || ((e.metaKey || e.ctrlKey) && e.code === "KeyW")) {
     e.preventDefault();
     getCurrentWindow().hide();
-  } else if (e.metaKey && e.code === "KeyC" && !String(getSelection())) {
+  } else if ((e.metaKey || e.ctrlKey) && e.code === "KeyC" && !String(getSelection())) {
     e.preventDefault();
     copy(); // 드래그해 둔 글이 없으면 번역 전체
-  } else if (e.metaKey && e.key === "Enter") {
+  } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
     e.preventDefault();
     replaceSelection();
   } else if (e.key === "Enter" && e.target === document.body) {
@@ -292,7 +292,8 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
-function setAppearance({ language, theme }) {
+function setAppearance({ mac, language, theme }) {
+  document.documentElement.classList.toggle("windows", !mac);
   applyTheme(theme);
   applyLanguage(language);
   render(panel);

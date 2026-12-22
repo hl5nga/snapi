@@ -113,7 +113,7 @@ pub fn codes(_: &[u8]) -> Vec<crate::codes::Code> {
     Vec::new()
 }
 
-/// Apple 번역을 쓸 수 있는 macOS 인지. 다른 OS 에서는 설정 기본값을 바꾸지 않도록 true.
+/// Apple 번역을 쓸 수 있는 macOS 인지.
 pub fn available() -> bool {
     #[cfg(target_os = "macos")]
     {
@@ -123,7 +123,7 @@ pub fn available() -> bool {
         unsafe { st_apple_available() }
     }
     #[cfg(not(target_os = "macos"))]
-    true
+    false
 }
 
 /// 설정 화면에 보여줄 언어팩 상태. 원문은 알 수 없어 영어(번역 언어가 영어면 화면 언어)를 기준으로 한다.

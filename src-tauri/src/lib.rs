@@ -286,9 +286,10 @@ fn start(app: &AppHandle, action: Action) {
         return;
     }
     tauri::async_runtime::spawn(async move {
+        let handle = app.clone();
         let input = tauri::async_runtime::spawn_blocking(move || match action {
             Action::Text => selection::read().map(Input::Text),
-            Action::Image | Action::Copy | Action::More => capture::select_region().map(Input::Image),
+            Action::Image | Action::Copy | Action::More => capture::select_region(&handle).map(Input::Image),
             Action::Page => None,
         })
         .await
@@ -939,6 +940,15 @@ struct Extra {
     truncated: bool,
 }
 
+/// Windows 의 영역 선택 창이 고른 영역을 알린다.
+#[tauri::command]
+fn finish_capture(app: AppHandle, area: Option<serde_json::Value>) {
+    #[cfg(windows)]
+    capture::win::finish(&app, area.and_then(|a| serde_json::from_value(a).ok()));
+    #[cfg(not(windows))]
+    let _ = (app, area);
+}
+
 /// 지금 결과의 글로 요약하거나 할 일을 뽑는다. 다시 캡처하지 않는다.
 #[tauri::command]
 async fn run_task(app: AppHandle, task: Option<Task>) -> Result<Extra, String> {
@@ -1005,6 +1015,13 @@ async fn translate_below(app: &AppHandle, text: String, settings: Settings, id: 
 }
 
 fn today() -> String {
+    #[cfg(windows)]
+    {
+        let mut now = unsafe { std::mem::zeroed() };
+        unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut now) };
+        format!("{:04}-{:02}-{:02}", now.wYear, now.wMonth, now.wDay)
+    }
+    #[cfg(not(windows))]
     date("+%Y-%m-%d (%A)")
 }
 
@@ -1166,7 +1183,9 @@ fn register_shortcuts(app: &AppHandle, settings: &Settings) -> Result<(), String
     let image = parse(&settings.image_shortcut)?;
     let copy = parse(&settings.copy_shortcut)?;
     let page = parse(&settings.page_shortcut)?;
-    let all = [text, image, copy, page];
+    // 글자 복사와 본문 가져오기는 macOS 에만 있다.
+    let count = if cfg!(target_os = "macos") { 4 } else { 2 };
+    let all = &[text, image, copy, page][..count];
     if (1..all.len()).any(|i| all[i..].contains(&all[i - 1])) {
         return Err(tr(
             "같은 단축키가 있습니다.",
@@ -1177,7 +1196,7 @@ fn register_shortcuts(app: &AppHandle, settings: &Settings) -> Result<(), String
     }
     let manager = app.global_shortcut();
     manager.unregister_all().map_err(|e| e.to_string())?;
-    for (shortcut, action) in all.into_iter().zip([Action::Text, Action::Image, Action::Copy, Action::Page]) {
+    for (&shortcut, action) in all.iter().zip([Action::Text, Action::Image, Action::Copy, Action::Page]) {
         manager
             .on_shortcut(shortcut, move |app, _, event| {
                 if event.state == ShortcutState::Pressed {
@@ -1325,6 +1344,10 @@ fn tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let first = PredefinedMenuItem::separator(app)?;
     let second = PredefinedMenuItem::separator(app)?;
     let menu = Menu::with_items(app, &[&text, &capture, &copy, &page, &first, &languages, &second, &settings, &quit])?;
+    if !cfg!(target_os = "macos") {
+        menu.remove(&page)?;
+        menu.remove(&copy)?;
+    }
     let count = app.state::<AppState>().basket.lock().unwrap().len();
     if count > 0 {
         let label = format!("{} ({count})", tr("담기 목록", "Collected", "Danh sách đã gom"));
@@ -1371,6 +1394,7 @@ fn set_titles(app: &AppHandle) -> tauri::Result<()> {
 /// 화면(webview)에 필요한 표시 설정
 #[derive(Clone, serde::Serialize)]
 struct Appearance {
+    mac: bool,
     language: &'static str,
     theme: Theme,
 }
@@ -1408,6 +1432,7 @@ fn apply_appearance(app: &AppHandle, settings: &Settings) -> tauri::Result<()> {
     app.emit(
         "appearance",
         Appearance {
+            mac: cfg!(target_os = "macos"),
             language: settings.ui_language.code(),
             theme: settings.theme,
         },
@@ -1417,14 +1442,23 @@ fn apply_appearance(app: &AppHandle, settings: &Settings) -> tauri::Result<()> {
 #[tauri::command]
 fn get_appearance(state: State<AppState>) -> Appearance {
     Appearance {
+        mac: cfg!(target_os = "macos"),
         language: i18n::current().code(),
         theme: state.settings.lock().unwrap().theme,
     }
 }
 
+/// 메뉴 막대는 검정 템플릿, Windows 작업 표시줄은 색 아이콘.
+fn tray_icon() -> tauri::image::Image<'static> {
+    #[cfg(windows)]
+    return tauri::include_image!("icons/32x32.png");
+    #[cfg(not(windows))]
+    tauri::include_image!("icons/tray.png")
+}
+
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     TrayIconBuilder::with_id(TRAY)
-        .icon_templated(tauri::include_image!("icons/tray.png"))
+        .icon_templated(tray_icon())
         .tooltip("Snapi")
         .menu(&tray_menu(app)?)
         .on_menu_event(|app, event| match event.id.as_ref() {
@@ -1455,6 +1489,7 @@ pub fn run() {
         ))
         .invoke_handler(tauri::generate_handler![
             get_panel,
+            finish_capture,
             get_copied,
             add_more,
             edit_basket,
@@ -1532,6 +1567,10 @@ pub fn run() {
             // 창을 닫아도 앱은 메뉴 막대에 남는다.
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
+                #[cfg(windows)]
+                if window.label() == capture::win::LABEL {
+                    return capture::win::finish(window.app_handle(), None);
+                }
                 let _ = window.hide();
                 if window.label() == "settings" {
                     // 녹화 중에 닫아도 단축키가 꺼진 채 남지 않게
