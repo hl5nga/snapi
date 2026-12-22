@@ -60,6 +60,16 @@
         <input type="checkbox" switch id="autostart">
       </div>
     </div>
+    <div class="group">
+      <div class="row">
+        <div><span id="version"></span><small id="updateStatus" role="status"></small></div>
+        <button type="button" id="updateButton"></button>
+      </div>
+      <div class="row">
+        <div><label for="checkUpdates" data-i18n="checkUpdates">새 버전 자동 확인</label><small data-i18n="checkHint"></small></div>
+        <input type="checkbox" switch id="checkUpdates">
+      </div>
+    </div>
       </section>
       <section class="pane" id="pane-translate" role="tabpanel" aria-labelledby="tab-translate" hidden>
     <div class="group">
@@ -163,7 +173,7 @@
           <button type="button" class="reset" data-for="imageShortcut" data-i18n-label="reset">↺</button>
         </div>
       </div>
-      <div class="row mac-only">
+      <div class="row">
         <span data-i18n="copyShortcut">화면 영역 글자 복사</span>
         <div class="status">
           <button type="button" id="copyShortcut" class="shortcut"></button>

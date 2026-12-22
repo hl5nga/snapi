@@ -121,7 +121,12 @@ pub fn extract(png: &[u8]) -> Result<Vec<crate::clip::Block>, String> {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+pub fn extract(png: &[u8]) -> Result<Vec<crate::clip::Block>, String> {
+    crate::ocr::read(png)
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn extract(_: &[u8]) -> Result<Vec<crate::clip::Block>, String> {
     Err("macOS only".into())
 }
@@ -148,8 +153,8 @@ pub fn codes(png: &[u8]) -> Vec<crate::codes::Code> {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn codes(_: &[u8]) -> Vec<crate::codes::Code> {
-    Vec::new()
+pub fn codes(png: &[u8]) -> Vec<crate::codes::Code> {
+    crate::barcode::read(png)
 }
 
 /// 기기 내 모델의 상태

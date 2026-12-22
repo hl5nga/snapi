@@ -96,6 +96,7 @@ pub struct Settings {
     pub engine: Engine,
     pub theme: Theme,
     pub result_opacity: u8, // 퍼센트
+    pub check_updates: bool,
     pub provider: Provider,
     pub claude_model: String,
     pub gemini_model: String,
@@ -134,6 +135,7 @@ impl Default for Settings {
             },
             theme: Theme::System,
             result_opacity: 100,
+            check_updates: true,
             provider: Provider::Claude,
             claude_model: "claude-haiku-5-5".into(),
             gemini_model: "gemini-3.8-flash".into(),
@@ -141,7 +143,7 @@ impl Default for Settings {
             chatgpt_auth: Auth::Key,
             text_shortcut: shortcut("T"),
             image_shortcut: shortcut("I"),
-            copy_shortcut: "Alt+Shift+KeyM".into(),
+            copy_shortcut: shortcut("M"),
             page_shortcut: "Alt+Shift+KeyH".into(),
         }
     }
@@ -208,6 +210,10 @@ impl Settings {
         }
         if settings.engine == Engine::Apple {
             settings.tone = Tone::Default; // 설정 화면에서도 잠겨 있다
+        }
+        // 글자 복사가 없던 Windows 버전이 저장한 값
+        if cfg!(windows) && settings.copy_shortcut == "Alt+Shift+KeyM" {
+            settings.copy_shortcut = shortcut("M");
         }
         (settings, damaged)
     }

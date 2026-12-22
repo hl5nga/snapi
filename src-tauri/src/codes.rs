@@ -25,6 +25,7 @@ impl Code {
         match self.symbology.trim_start_matches("VNBarcodeSymbology") {
             "QR" => "QR",
             "EAN13" => "EAN-13",
+            "UPCA" => "UPC-A",
             "EAN8" => "EAN-8",
             "Code128" => "Code 128",
             s if s.starts_with("Code39") => "Code 39",

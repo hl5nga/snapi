@@ -1,77 +1,131 @@
 # Snapi
 
-<img src="src-tauri/icons/icon.png" width="128" alt="Snapi 로고">
+<img src="src-tauri/icons/icon.png" width="128" alt="Snapi logo">
 
-선택한 텍스트나 화면 영역을 번역하는 macOS 메뉴 막대 앱. 화면 언어는 한국어, 영어, 베트남어.
+Snapi is a menu bar app that translates the text you select, or any area of your screen. It also copies text and tables out of images, reads QR codes, and turns what it reads into summaries and to-do lists.
 
-번역 엔진은 두 가지다.
-- **Apple 내장** (macOS 26 이상의 기본값): API 키 없이 기기에서 처리한다. 언어팩은 시스템 설정 > 일반 > 언어 및 지역 > 번역 언어에서 내려받는다.
-- **AI 모델** (Claude, Gemini, ChatGPT): API 키가 필요하고 (ChatGPT 는 구독 로그인도 가능), 선택한 글과 화면에서 읽은 글자가 해당 회사로 전송된다. macOS 에서 화면 이미지는 "이미지로 다시"를 누를 때만 보낸다(Windows 는 항상 이미지를 보낸다). macOS 13~25 에서는 이 방식만 쓸 수 있다.
+- Runs on **macOS 13 or later**, plus an early **Windows** version
+- Interface in English, Korean and Vietnamese
+- Translates into Korean, English, Vietnamese, Japanese and Simplified Chinese
+- Built with Rust and [Tauri 2](https://v2.tauri.app), with plain HTML and JavaScript for the UI
 
-## 준비
-- Xcode Command Line Tools: `xcode-select --install`
-- Rust (stable): https://rustup.rs
-- Node.js 20 이상
+## Shortcuts
 
-## 결과 창 단축키
+| macOS | Windows | Action |
+|---|---|---|
+| `⌥⇧T` | `Ctrl+Alt+T` | Translate the selected text |
+| `⌥⇧I` | `Ctrl+Alt+I` | Translate an area of the screen |
+| `⌥⇧M` | `Ctrl+Alt+M` | Copy the text in an area of the screen |
+| `⌥⇧H` | – | Get the article text of the web page under the pointer |
 
-버튼에 단축키가 함께 표시되고 `⌘/` 로 창 안에서 전체 안내를 볼 수 있습니다. 목록은 [docs/GUIDE.md](docs/GUIDE.md) 를 보세요.
+You can change these in Settings. The result window has its own shortcuts, shown on its buttons; press `⌘/` to list them all. See the [full shortcut guide](docs/GUIDE.md) (in Korean).
 
-## 담기, 파일 저장, QR·바코드
+## Features
 
-- **더 담기**: 글자 복사 결과에서 누르고 다음 영역을 고르면 하나로 이어집니다. 겹쳐 읽은 줄과 반복된 표 머리글은 한 번만 남습니다. 담은 목록은 메뉴 막대에서 다시 열 수 있고 앱을 끄면 사라집니다.
-- **CSV / Excel 저장**: 표를 읽었을 때 나타납니다.
-- **QR·바코드**: 영역 번역이나 글자 복사에 코드가 있으면 함께 보여줍니다. 링크는 버튼을 눌러야 열립니다.
+### Translate
+- **Two engines.** Use Apple's built-in translation on your Mac, or an AI model: Claude, Gemini or ChatGPT. You can switch engines in the result window.
+- **Replace.** Press `⌘Return` to put the translation back where you selected the text. Snapi never presses Enter for you.
+- **Tone.** Default, polite, casual, or to a friend. AI models only.
+- **Glossary.** Keep names, products and company terms consistent. AI models only.
+- **Streaming and history.** AI translations appear as they arrive. The last 20 are kept in memory until you quit.
+- **Listen.** Hear the translation in a system voice.
 
-## 빌드와 설치
+### Copy from the screen
+- **Tables** paste into Excel or Google Sheets as separate cells, and can be saved as CSV or Excel files (macOS 26 or later).
+- **Add More** joins several captures into one, dropping repeated lines and table headers.
+- **QR codes and barcodes** in the area are shown too. Links open only when you click them, and Wi-Fi passwords stay hidden.
+
+### Work with the result
+- **Summary and to-dos.** Copy the to-dos you pick as a checklist or table, or save the ones with a due date as a calendar file (`.ics`).
+- **Web page text.** `⌥⇧H` skips images, menus and sidebars. Select a starting point first to read from there to the end of the article.
+- **Appearance.** Six themes, adjustable opacity and three window widths.
+
+## Platform support
+
+| | macOS 26 or later | macOS 13–25 | Windows |
+|---|---|---|---|
+| AI translation | Yes | Yes | Yes |
+| Apple translation, no API key | Yes | – | – |
+| Copy text from the screen | Yes | Yes | Yes |
+| Table recognition | Yes | – | – |
+| QR codes and barcodes | Yes | Yes | Yes |
+| Web page text | Yes | Yes | – |
+| Summary and to-dos with an AI model | Yes | Yes | Yes |
+| Summary and to-dos on the device | With Apple Intelligence | – | – |
+| ChatGPT subscription sign-in | Yes | Yes | – |
+
+The Windows version is built and tested automatically but has not been tried on a real PC yet. Copying text there uses Windows' own text recognition, which needs the language's optical character recognition feature installed.
+
+## Install
+
+Once a version is published, you can download it from [Releases](https://github.com/hl5nga/snapi/releases). Until then, [build it from source](#build-from-source).
+
+Release builds are not yet signed with a paid developer certificate, so the system warns you the first time:
+
+- **macOS:** try to open Snapi once, then go to System Settings > Privacy & Security and click **Open Anyway**. You may need to grant permissions again after installing a new version.
+- **Windows:** in the SmartScreen window, click **More info**, then **Run anyway**.
+
+Snapi checks GitHub once a day for a new version and links to the download page. It never installs anything by itself, and you can turn the check off in Settings.
+
+### Permissions on macOS
+
+Snapi guides you through these on first launch.
+
+| Permission | Used for |
+|---|---|
+| Device Control and Data Access (Accessibility on earlier versions) | Reading the selected text, replacing it, and reading web page text |
+| Screen & System Audio Recording (Screen Recording on earlier versions) | Reading an area of the screen. Restart Snapi after allowing it |
+
+## Set up translation
+
+**Apple translation** is the default on macOS 26 or later. Download languages in System Settings > General > Language & Region > Translation Languages.
+
+**AI models** need an API key from Anthropic, Google or OpenAI, entered in Settings > Translation. Their usage is billed by that provider.
+
+**ChatGPT subscription:** on a Mac you can sign in with ChatGPT instead of using a key, through OpenAI's [sign-in for open-source apps](https://developers.openai.com/siwc/token-sharing-open-source). Usage counts toward your ChatGPT plan, and it may not be available for every account. Claude and Gemini do not allow subscription sign-in from other apps.
+
+## Privacy
+
+- Apple translation, text recognition, code reading and on-device summaries stay on your device.
+- With an AI model, the text is sent to the provider you chose. On a Mac, a screen image is sent only when you click **Retry with Image** or **Send Image**. On Windows, translating a screen area always sends the image.
+- API keys and sign-in tokens are stored only in the macOS Keychain or Windows Credential Manager.
+- Captured images are deleted as soon as they are read.
+- The update check asks GitHub for the latest version number and sends no personal data. As with any request, GitHub sees your IP address.
+
+## Build from source
+
+You need [Rust](https://rustup.rs) (stable) and Node.js 20 or later. On a Mac you also need Xcode or its Command Line Tools with the macOS 26 SDK or later.
+
 ```bash
 npm install
-npm run build
-cp -R src-tauri/target/release/bundle/macos/Snapi.app /Applications/
-open /Applications/Snapi.app
+npm test
+npm run dev
 ```
 
-## 권한
-처음 실행하면 설정 창이 안내한다. 시스템 설정 > 개인정보 보호 및 보안에서 허용한다.
+To build and install the Mac app:
 
-| 권한 | 쓰는 곳 |
-|---|---|
-| 기기 제어 및 데이터 접근 (이전 macOS: 손쉬운 사용) | 선택한 텍스트 읽기 |
-| 화면 및 시스템 오디오 녹음 (이전 macOS: 화면 기록) | 화면 영역 번역. 허용한 뒤 앱을 다시 실행한다 |
+```bash
+APPLE_SIGNING_IDENTITY=- npm run build
+cp -R src-tauri/target/release/bundle/macos/Snapi.app /Applications/
+```
 
-`src-tauri/tauri.conf.json` 의 `signingIdentity` 는 개발용 인증서 지문이다. 다른 Mac 에서는 `security find-identity -p codesigning` 으로 확인한 지문이나 `"-"` 로 바꾼다. 배포(공증) 서명은 아직 없다.
+`APPLE_SIGNING_IDENTITY=-` signs the app without a certificate, so macOS asks for permissions again after each build. To avoid that, set it to a certificate listed by `security find-identity -v -p codesigning`.
 
-## 사용
-| 단축키 | 동작 |
-|---|---|
-| ⌥⇧T | 드래그해 둔 텍스트 번역 |
-| ⌥⇧I | 영역을 지정해 번역 (Esc 로 취소) |
-| ⌥⇧M | 영역의 글자를 클립보드에 복사. 표는 칸을 나눠 복사 (기기에서 처리) |
-| ⌘C, Return | 결과 창에서 번역 복사 |
-| Esc, ⌘W | 결과 창 닫기 |
+To build the Windows installer, run this on Windows:
 
-- 글자 복사로 담은 표는 Excel, Google Sheets 에 붙여 넣으면 셀로 나뉜다 (표 인식은 macOS 26 이상).
-- 메뉴 막대 메뉴에서도 번역을 실행하고 번역 언어를 바꿀 수 있다.
-- 결과 창에서 번역 언어를 고르면 같은 내용을 다시 번역한다.
-- 설정은 일반(화면 언어, 테마, 결과 창 불투명도, 로그인 시 열기), 번역, 단축키, 권한으로 나뉘며 바꾸는 즉시 적용된다.
-- 선택한 글을 바로 읽지 못하는 앱에서는 ⌘C 로 읽은 뒤 클립보드를 되돌린다.
-- API 키는 키체인에만 저장하며 설정에서 삭제할 수 있다.
+```bash
+npx tauri build --bundles nsis
+```
 
-## 웹 본문 가져오기 `⌥⇧H`
-브라우저의 기사 위에 마우스를 올리고 누르면 본문 글만 복사해 보여준다. 이미지, 메뉴, 사이드바는 뺀다.
-시작할 곳(제목이나 첫 문장)을 선택하고 누르면 **그 지점부터 본문 끝까지** 가져온다.
-범위가 맞지 않으면 **넓게 / 좁게** 로 조정하고, 그대로 번역·요약·할 일 뽑기를 할 수 있다.
+## Project documents
 
-## 결과 창에서 이어 하기
-- **교체하기** (`⌘Return`): `⌥⇧T` 로 번역한 글을 원래 입력창에 바꿔 넣는다. 내 번역 언어로 쓴 글은 "보낼 언어"로 번역한다. Enter 는 누르지 않는다.
-- **엔진 전환**: AI 키나 로그인이 있으면 결과 창에서 Apple / Claude / Gemini / ChatGPT 를 골라 다시 번역한다. 설정은 바뀌지 않는다.
-- **결과 요약 / 할 일 뽑기**: 번역 엔진이 Apple 이고 Apple Intelligence 모델이 준비된 Mac(macOS 26 이상)에서는 키 없이 기기에서 처리한다. 그 밖에는 AI 모델의 키나 로그인이 필요하다. 결과 칸에서 다른 AI 로 바꿀 수 있다.
-- **할 일**: 체크한 것만 체크리스트나 표로 복사하고, 기한이 있는 것은 캘린더 파일(`.ics`)로 저장한다. 글에 없는 기한과 담당은 비워 둔다.
-- **듣기** (`⌘P`): 번역문을 기기 음성으로 읽는다.
-- **용어집** (설정): 이름, 제품명, 회사 용어를 늘 같은 말로 옮긴다. AI 모델에만 적용된다.
+These are written in Korean.
 
-## ChatGPT 구독 로그인
-설정 > 번역에서 AI > ChatGPT, 인증 방식 > ChatGPT 구독 로그인을 고르고 "Continue with ChatGPT" 를 누른다.
-OpenAI 가 [오픈소스·로컬 앱용](https://developers.openai.com/siwc/token-sharing-open-source)으로 제공하는 방식이며,
-계정이나 OpenAI 의 프로그램 상태에 따라 쓸 수 없을 수 있다. 사용량은 ChatGPT 요금제 한도에서 차감된다.
-Claude, Gemini 는 외부 앱의 구독 로그인을 허용하지 않아 API 키만 지원한다.
+- [Shortcut guide](docs/GUIDE.md)
+- [Release steps and signing](docs/RELEASE.md)
+- [Design rules](docs/DESIGN.md)
+- [Feature plan](TASK.md)
+
+## License
+
+[MIT](LICENSE)

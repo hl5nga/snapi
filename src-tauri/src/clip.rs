@@ -132,7 +132,19 @@ pub fn write(blocks: &[Block]) -> bool {
     ok
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+pub fn write(blocks: &[Block]) -> bool {
+    let Ok(mut clipboard) = arboard::Clipboard::new() else {
+        return false;
+    };
+    if table_size(blocks).is_some() {
+        clipboard.set_html(html(blocks), Some(plain(blocks))).is_ok()
+    } else {
+        clipboard.set_text(plain(blocks)).is_ok()
+    }
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn write(_: &[Block]) -> bool {
     false
 }

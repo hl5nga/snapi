@@ -96,8 +96,29 @@ function translatePage(code) {
   showProvider();
   for (const input of document.querySelectorAll(".shortcut")) showShortcut(input);
   showTerms();
+  showUpdate();
   refreshStatus();
 }
+
+// 새 버전. 받는 것과 설치는 다운로드 페이지에서 사용자가 한다.
+function showUpdate(status = "") {
+  $("version").textContent = `Snapi ${view.version}`;
+  $("updateStatus").textContent = view.update ? t("updateFound").replace("{version}", view.update) : status;
+  $("updateButton").textContent = t(view.update ? "download" : "checkNow");
+  $("updateButton").classList.toggle("primary", Boolean(view.update));
+}
+$("updateButton").addEventListener("click", async () => {
+  if (view.update) return invoke("open_download");
+  $("updateButton").disabled = true;
+  $("updateStatus").textContent = t("checking");
+  try {
+    view.update = await invoke("check_update");
+    showUpdate(t("upToDate"));
+  } catch {
+    showUpdate(t("checkFailed"));
+  }
+  $("updateButton").disabled = false;
+});
 
 // 용어집. 두 칸을 모두 채운 줄만 저장한다.
 const MOST_TERMS = 200;
@@ -145,7 +166,7 @@ function showOpacity() {
 function showPlatform(value) {
   mac = value;
   document.documentElement.classList.toggle("windows", !mac);
-  if (!mac) Object.assign(DEFAULTS, { textShortcut: "Control+Alt+KeyT", imageShortcut: "Control+Alt+KeyI" });
+  if (!mac) Object.assign(DEFAULTS, { textShortcut: "Control+Alt+KeyT", imageShortcut: "Control+Alt+KeyI", copyShortcut: "Control+Alt+KeyM" });
 }
 
 async function load() {
@@ -155,6 +176,7 @@ async function load() {
   models = { claude: s.claudeModel, gemini: s.geminiModel, chatgpt: s.openaiModel };
   for (const id of ["language", "theme", "resultOpacity", "uiLanguage", "engine", "provider", "chatgptAuth", "sendLanguage", "tone", "textShortcut", "imageShortcut", "copyShortcut", "pageShortcut"]) $(id).value = s[id];
   $("autostart").checked = view.autostart;
+  $("checkUpdates").checked = s.checkUpdates;
   $("engine").querySelector('[value="apple"]').disabled = !view.appleAvailable;
   applyTheme(s.theme);
   $("welcome").hidden = !view.firstRun;
@@ -176,6 +198,7 @@ function save(apiKey = "") {
     uiLanguage: $("uiLanguage").value,
     theme: $("theme").value,
     resultOpacity: Number($("resultOpacity").value),
+    checkUpdates: $("checkUpdates").checked,
     engine: $("engine").value,
     provider: $("provider").value,
     claudeModel: models.claude,
@@ -213,7 +236,7 @@ function commitKey() {
 }
 
 $("form").addEventListener("submit", (e) => e.preventDefault());
-for (const id of ["language", "sendLanguage", "tone", "theme", "resultOpacity", "autostart"]) $(id).addEventListener("change", () => save());
+for (const id of ["language", "sendLanguage", "tone", "theme", "resultOpacity", "autostart", "checkUpdates"]) $(id).addEventListener("change", () => save());
 $("uiLanguage").addEventListener("change", (e) => { translatePage(e.target.value); showTitle(); save(); });
 $("theme").addEventListener("change", (e) => applyTheme(e.target.value));
 $("resultOpacity").addEventListener("input", showOpacity);

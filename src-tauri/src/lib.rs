@@ -1,4 +1,6 @@
 mod apple;
+#[cfg(any(test, not(target_os = "macos")))]
+mod barcode;
 mod basket;
 mod capture;
 mod chatgpt;
@@ -14,6 +16,13 @@ mod selection;
 mod settings;
 mod todo;
 mod translator;
+mod update;
+#[cfg(windows)]
+#[path = "windows/ocr.rs"]
+mod ocr;
+#[cfg(any(test, windows))]
+#[path = "windows/ocr_text.rs"]
+mod ocr_text;
 
 use i18n::tr;
 use settings::{keychain, Auth, Engine, Provider, Settings, Theme};
@@ -80,6 +89,7 @@ struct AppState {
     basket: Mutex<Vec<Vec<clip::Block>>>, // 더 담기 목록. 메모리에만 둔다
     codes: Mutex<Vec<codes::Code>>,
     todos: Mutex<Vec<todo::Todo>>, // 마지막으로 뽑은 할 일
+    update: Mutex<Option<String>>, // 받을 수 있는 새 버전
     saving: AtomicBool, // 저장 창이 떠 있다
 }
 
@@ -700,7 +710,7 @@ fn copy_code(state: State<AppState>, index: Option<usize>, password: bool) {
 fn open_code(state: State<AppState>, index: usize) {
     let url = state.codes.lock().unwrap().get(index).and_then(codes::Code::url);
     if let Some(url) = url {
-        let _ = std::process::Command::new("/usr/bin/open").arg(url.as_str()).status();
+        open_url(url.as_str());
     }
 }
 
@@ -983,6 +993,48 @@ async fn run_task(app: AppHandle, task: Option<Task>, tone: Option<settings::Ton
     Ok(extra)
 }
 
+/// 기본 브라우저나 시스템 설정으로 연다. 주소는 호출하는 쪽에서 검사한다.
+fn open_url(url: &str) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+        let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        let (verb, target) = (wide("open"), wide(url));
+        unsafe {
+            ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), target.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = std::process::Command::new("/usr/bin/open").arg(url).status();
+}
+
+/// 새 버전이 있는지 확인하고 메뉴에 표시한다.
+#[tauri::command]
+async fn check_update(app: AppHandle) -> Result<Option<String>, String> {
+    let found = update::check().await?;
+    *app.state::<AppState>().update.lock().unwrap() = found.clone();
+    refresh_tray(&app);
+    Ok(found)
+}
+
+#[tauri::command]
+fn open_download() {
+    open_url(update::PAGE);
+}
+
+/// 켠 직후와 하루에 한 번 확인한다. 설정에서 끌 수 있고, 실패하면 조용히 넘어간다.
+fn watch_updates(app: AppHandle) {
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(10));
+        loop {
+            if app.state::<AppState>().settings.lock().unwrap().check_updates {
+                let _ = tauri::async_runtime::block_on(check_update(app.clone()));
+            }
+            std::thread::sleep(std::time::Duration::from_secs(24 * 60 * 60));
+        }
+    });
+}
+
 fn today() -> String {
     #[cfg(windows)]
     {
@@ -994,6 +1046,7 @@ fn today() -> String {
     date("+%Y-%m-%d (%A)")
 }
 
+#[cfg(not(windows))]
 fn date(format: &str) -> String {
     std::process::Command::new("/bin/date")
         .arg(format)
@@ -1022,7 +1075,7 @@ fn open_system_settings(app: AppHandle, pane: Fix) {
         Fix::Intelligence => "x-apple.systempreferences:com.apple.Siri-Settings.extension",
         Fix::Capture | Fix::Settings | Fix::Image => return, // 시스템 설정 화면이 없는 동작
     };
-    let _ = std::process::Command::new("/usr/bin/open").arg(url).status();
+    open_url(url);
 }
 
 #[tauri::command]
@@ -1131,9 +1184,7 @@ async fn chatgpt_sign_out() {
 
 #[tauri::command]
 fn open_chatgpt_usage() {
-    let _ = std::process::Command::new("/usr/bin/open")
-        .arg("https://chatgpt.com/settings/usage")
-        .status();
+    open_url("https://chatgpt.com/settings/usage");
 }
 
 /// 단축키를 녹화하는 동안에는 전역 단축키를 끈다.
@@ -1158,8 +1209,8 @@ fn register_shortcuts(app: &AppHandle, settings: &Settings) -> Result<(), String
     let image = parse(&settings.image_shortcut)?;
     let copy = parse(&settings.copy_shortcut)?;
     let page = parse(&settings.page_shortcut)?;
-    // 글자 복사와 본문 가져오기는 macOS 에만 있다.
-    let count = if cfg!(target_os = "macos") { 4 } else { 2 };
+    // 본문 가져오기는 macOS 에만 있다.
+    let count = if cfg!(target_os = "macos") { 4 } else { 3 };
     let all = &[text, image, copy, page][..count];
     if (1..all.len()).any(|i| all[i..].contains(&all[i - 1])) {
         return Err(tr(
@@ -1196,6 +1247,8 @@ struct SettingsView {
     chatgpt_signed_in: bool,
     autostart: bool,
     apple_available: bool,
+    version: &'static str,
+    update: Option<String>,
     first_run: bool,
 }
 
@@ -1215,6 +1268,8 @@ fn get_settings(app: AppHandle, state: State<AppState>) -> SettingsView {
         chatgpt_signed_in: chatgpt::signed_in(),
         autostart: app.autolaunch().is_enabled().unwrap_or(false),
         apple_available: apple::available(),
+        version: update::CURRENT,
+        update: state.update.lock().unwrap().clone(),
         first_run: !state.path.exists(), // 한 번이라도 저장하면 안내를 다시 띄우지 않는다
     }
 }
@@ -1323,9 +1378,8 @@ fn tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let menu = Menu::with_items(app, &[&text, &capture, &copy, &page, &first, &languages, &second, &settings, &quit])?;
     if !cfg!(target_os = "macos") {
         menu.remove(&page)?;
-        menu.remove(&copy)?;
     }
-    let below_actions = if cfg!(target_os = "macos") { 4 } else { 2 };
+    let below_actions = if cfg!(target_os = "macos") { 4 } else { 3 };
     let count = app.state::<AppState>().basket.lock().unwrap().len();
     if count > 0 {
         let label = format!("{} ({count})", tr("담기 목록", "Collected", "Danh sách đã gom"));
@@ -1334,6 +1388,11 @@ fn tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     if app.state::<AppState>().history.lock().unwrap().place().count > 0 {
         let label = tr("최근 번역", "Recent Translations", "Bản dịch gần đây");
         menu.insert(&MenuItem::with_id(app, "recent", label, true, None::<&str>)?, below_actions)?;
+    }
+    if let Some(version) = app.state::<AppState>().update.lock().unwrap().as_ref() {
+        let label = format!("{} ({version})", tr("새 버전 받기…", "Get New Version…", "Tải phiên bản mới…"));
+        menu.insert(&MenuItem::with_id(app, "update", label, true, None::<&str>)?, 0)?;
+        menu.insert(&PredefinedMenuItem::separator(app)?, 1)?;
     }
     Ok(menu)
 }
@@ -1451,6 +1510,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
             "basket" => open_basket(app),
             "recent" => flow::open_recent(app),
             "settings" => show_settings(app),
+            "update" => open_download(),
             "quit" => app.exit(0),
             id => {
                 if let Some(language) = id.strip_prefix("lang:") {
@@ -1508,7 +1568,9 @@ pub fn run() {
             replace_selection,
             run_task,
             get_engines,
-            page_step
+            page_step,
+            check_update,
+            open_download
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
@@ -1539,11 +1601,13 @@ pub fn run() {
                 basket: Mutex::new(Vec::new()),
                 codes: Mutex::new(Vec::new()),
                 todos: Mutex::new(Vec::new()),
+                update: Mutex::new(None),
                 saving: AtomicBool::new(false),
                 page: Mutex::new(None),
             });
             i18n::set(settings.ui_language);
             apple::warm_up();
+            watch_updates(handle.clone());
             build_tray(&handle)?;
             set_titles(&handle)?;
             style_windows(&handle, &settings);

@@ -15,7 +15,7 @@
 | `⌥⇧I` | 화면 영역 번역 | 요약 · 할 일 뽑기 · QR·바코드 |
 | `⌥⇧M` | 화면 영역 글자·표 복사 | 번역 · 요약 · 할 일 뽑기 · 더 담기 · CSV/Excel · QR·바코드 |
 
-- Windows: `Alt+Shift` 는 입력 언어 전환에 쓰이므로 기본값을 따로 정한다 (`Ctrl+Alt+글자` 후보, 실기 확인 필요).
+- Windows: `Alt+Shift` 는 입력 언어 전환에 쓰이므로 `Ctrl+Alt+글자` 를 쓴다 (실기 확인 필요).
 
 ## 3. 결과 창 확장 (공통 작업, 가장 먼저)
 
@@ -163,7 +163,13 @@
 
 ## 7. 정해야 할 것
 1. 앱별 "보낼 언어" 기본값
-2. Windows 버전에 이 기능들을 처음부터 넣을지
+
+## 10. 배포 (3차)
+- [x] MIT 라이선스, 새 버전 알림(설정·메뉴 막대), Mac·Windows 자동 빌드와 릴리스 초안
+- [x] Windows 글자 복사, QR·바코드 (타입 검사까지. 테스트는 GitHub Actions 에서)
+- [ ] 실제 Windows PC 에서 설치, 단축키, 글자 복사, QR 확인
+- [ ] Apple Developer Program 가입 후 Developer ID 서명과 공증 (`docs/RELEASE.md`)
+- [ ] Windows 코드 서명
 
 ## 8. 선행 확인 (기존 기능)
 - [ ] ChatGPT 구독 로그인과 번역 호출

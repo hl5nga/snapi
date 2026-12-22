@@ -1,7 +1,8 @@
 [package]
 name = "snapi"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
+license = "MIT"
 
 [lib]
 name = "snapi_lib"
@@ -36,8 +37,16 @@ objc2-app-kit = "0.3"
 [target."cfg(windows)".dependencies]
 arboard = "3.7.0"
 keyring = { version = "3", features = ["windows-native"] }
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Globalization", "Win32_System_DataExchange", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Globalization", "Win32_System_DataExchange", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Foundation", "Foundation_Collections", "Globalization", "Graphics_Imaging", "Media_Ocr", "Storage_Streams"] }
 xcap = "0.10.2"
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+rxing = { version = "0.9.4", default-features = false, features = ["decoders", "encoding_rs", "multi_barcode_readers", "qrcode", "datamatrix", "oned", "pdf417"] }
+
+# macOS 에서는 테스트에만 쓴다.
+[dev-dependencies]
+rxing = { version = "0.9.4", default-features = false, features = ["decoders", "encoding_rs", "multi_barcode_readers", "qrcode", "datamatrix", "oned", "pdf417"] }
 
 # macOS 27 + Rust 1.96: strip 된 proc-macro 라이브러리를 못 읽어 릴리스 빌드가 실패한다 (E0463).
 [profile.release.build-override]

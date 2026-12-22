@@ -135,6 +135,17 @@ async fn run(app: AppHandle, mut job: Job, settings: Settings, api_key: String, 
         Input::Image(png) if job.read.is_none() && !job.send_image => Some(png.clone()),
         _ => None,
     };
+    // Windows 는 이미지를 보내 번역하지만 코드는 기기에서 읽는다.
+    if cfg!(windows) && state.codes.lock().unwrap().is_empty() {
+        if let Input::Image(png) = &job.input {
+            let png = png.clone();
+            let codes = tauri::async_runtime::spawn_blocking(move || apple::codes(&png)).await.unwrap_or_default();
+            if !is_current(&app, id) {
+                return;
+            }
+            *state.codes.lock().unwrap() = codes;
+        }
+    }
     if let Some(png) = image {
         let found = tauri::async_runtime::spawn_blocking(move || (apple::recognize(&png), apple::codes(&png))).await;
         if !is_current(&app, id) {
