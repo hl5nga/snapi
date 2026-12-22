@@ -15,7 +15,7 @@ pub use win::{copy_text, ensure_permission, has_permission, origin, read, replac
 #[derive(Clone, Debug)]
 pub struct Origin {
     pub pid: i32,
-    pub app: String, // 번들 ID
+    pub app: String, // 번들 ID. Windows 는 실행 파일 이름
     pub editable: Option<bool>,
 }
 

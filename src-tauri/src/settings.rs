@@ -31,6 +31,17 @@ pub enum Provider {
     ChatGpt,
 }
 
+/// 번역문의 말투. AI 번역에만 쓴다.
+#[derive(Clone, Copy, Default, Serialize, Deserialize, PartialEq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Tone {
+    #[default]
+    Default,
+    Polite,
+    Casual, // 친근하지만 존대
+    Friend, // 친한 친구에게 하는 반말
+}
+
 /// ChatGPT 인증 방식. 다른 회사는 API 키만 쓴다.
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Debug)]
 #[serde(rename_all = "lowercase")]
@@ -40,6 +51,15 @@ pub enum Auth {
 }
 
 impl Provider {
+    /// 화면과 주고받는 이름
+    pub fn name(self) -> &'static str {
+        match self {
+            Provider::Claude => "claude",
+            Provider::Gemini => "gemini",
+            Provider::ChatGpt => "chatgpt",
+        }
+    }
+
     #[cfg(any(target_os = "macos", windows))]
     pub fn account(self) -> &'static str {
         match self {
@@ -57,6 +77,8 @@ pub struct Settings {
     pub language: String,
     pub send_language: String, // 내 번역 언어로 쓴 글을 번역할 때
     pub send_languages: std::collections::BTreeMap<String, String>, // 앱(번들 ID)별로 마지막에 고른 것
+    pub tone: Tone, // AI 번역의 기본 말투
+    pub tones: std::collections::BTreeMap<String, Tone>, // 앱별로 마지막에 고른 말투
     pub ui_language: UiLanguage,
     pub engine: Engine,
     pub theme: Theme,
@@ -88,6 +110,8 @@ impl Default for Settings {
                 "English".into()
             },
             send_languages: Default::default(),
+            tone: Tone::Default,
+            tones: Default::default(),
             ui_language: UiLanguage::system(),
             engine: if crate::apple::available() {
                 Engine::Apple
@@ -118,6 +142,18 @@ impl Settings {
         }
     }
 
+    pub fn engine_name(&self) -> &'static str {
+        match self.engine {
+            Engine::Apple => "apple",
+            Engine::Ai => self.provider.name(),
+        }
+    }
+
+    /// 앱에서 따로 고른 말투가 없으면 기본 말투
+    pub fn tone_for(&self, app: &str) -> Tone {
+        self.tones.get(app).copied().unwrap_or(self.tone)
+    }
+
     /// 구독 로그인으로 번역하는지
     pub fn uses_subscription(&self) -> bool {
         self.provider == Provider::ChatGpt && self.chatgpt_auth == Auth::Subscription
@@ -128,15 +164,39 @@ impl Settings {
         f64::from(self.result_opacity.clamp(MIN_OPACITY, 100)) / 100.0
     }
 
-    pub fn load(path: &Path) -> Self {
-        let mut settings: Self = fs::read_to_string(path)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
+    /// 읽지 못한 값이 있으면 원본을 옆에 남기고, 읽을 수 있는 값만 살려 true 와 함께 돌려준다.
+    pub fn load(path: &Path) -> (Self, bool) {
+        let (mut settings, damaged) = match fs::read(path) {
+            Ok(bytes) => Self::parse(&bytes),
+            Err(_) => (Self::default(), false),
+        };
+        // 원본을 남기지 못했으면 덮어쓰지 않는다.
+        if damaged && fs::copy(path, path.with_extension("broken.json")).is_ok() {
+            let _ = settings.save(path);
+        }
         if !crate::apple::available() {
             settings.engine = Engine::Ai; // 구버전 macOS 에서는 항상 실패하므로
         }
-        settings
+        if settings.engine == Engine::Apple {
+            settings.tone = Tone::Default; // 설정 화면에서도 잠겨 있다
+        }
+        (settings, damaged)
+    }
+
+    fn parse(bytes: &[u8]) -> (Self, bool) {
+        if let Ok(settings) = serde_json::from_slice(bytes) {
+            return (settings, false);
+        }
+        let mut good = serde_json::Map::new();
+        if let Ok(serde_json::Value::Object(fields)) = serde_json::from_slice(bytes) {
+            for (name, value) in fields {
+                let one = serde_json::Map::from_iter([(name.clone(), value.clone())]);
+                if serde_json::from_value::<Self>(one.into()).is_ok() {
+                    good.insert(name, value);
+                }
+            }
+        }
+        (serde_json::from_value(good.into()).unwrap_or_default(), true)
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
@@ -144,7 +204,10 @@ impl Settings {
             fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        fs::write(path, json).map_err(|e| e.to_string())
+        // 쓰는 중에 꺼져도 이전 파일이 남도록, 다 쓴 뒤에 바꾼다.
+        let temporary = path.with_extension("tmp");
+        fs::write(&temporary, json).map_err(|e| e.to_string())?;
+        fs::rename(&temporary, path).map_err(|e| e.to_string())
     }
 }
 
@@ -243,6 +306,33 @@ mod tests {
         assert_eq!(s.result_alpha(), 0.5);
         s.result_opacity = 200;
         assert_eq!(s.result_alpha(), 1.0);
+    }
+
+    #[test]
+    fn tone_chosen_in_an_app_wins_over_the_default() {
+        let mut s = Settings { tone: Tone::Polite, ..Default::default() };
+        s.tones.insert("chat".into(), Tone::Default);
+        assert_eq!((s.tone_for("mail"), s.tone_for("chat")), (Tone::Polite, Tone::Default));
+    }
+
+    #[test]
+    fn damaged_file_is_kept_and_good_values_survive() {
+        let dir = std::env::temp_dir().join(format!("snapi-settings-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        assert!(!Settings::load(&path).1); // 처음 실행
+
+        let original = r#"{"language":"Japanese","theme":"없는테마","resultOpacity":70}"#;
+        fs::write(&path, original).unwrap();
+        let (s, damaged) = Settings::load(&path);
+        assert!(damaged);
+        assert_eq!((s.language.as_str(), s.theme, s.result_opacity), ("Japanese", Theme::System, 70));
+        assert_eq!(fs::read_to_string(dir.join("settings.broken.json")).unwrap(), original);
+        assert!(!Settings::load(&path).1); // 고친 값으로 저장됐다
+
+        fs::write(&path, "{\"language\":").unwrap();
+        assert!(Settings::load(&path).1);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

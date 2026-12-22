@@ -76,7 +76,7 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 #truncated { font-size: 12px; border-top: 1px solid var(--line); padding-top: 8px; }
 #toggleOriginal { align-self: flex-start; }
 #original { border-top: 1px solid var(--line); padding-top: 10px; opacity: .65; }
-.actions { display: flex; justify-content: flex-end; gap: 8px; }
+.actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; border-top: 1px solid var(--line); padding-top: 10px; }
 
 .reset { border: 0; background: none; box-shadow: none; padding: 2px 4px; }
@@ -112,6 +112,31 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .extra-head button { flex: none; }
 .bar { flex-wrap: wrap; }
 .panel .text { flex: 1 1 auto; min-height: 56px; }
+
+/* 단축키 표시 */
+.panel [data-key]::after { content: attr(data-key); margin-left: 6px; font-size: 11px; font-weight: 400; opacity: .55; }
+.foot { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+#history { display: flex; align-items: center; gap: 6px; flex: none; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+#history[hidden] { display: none; }
+#history button { color: inherit; font-size: 13px; min-height: 0; opacity: 1; }
+#history button:disabled { opacity: .35; }
+#others { display: contents; }
+#keys { display: flex; flex: 1; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 2px 12px; font-size: 11px; color: var(--muted); }
+#keys[hidden] { display: none; }
+#keys kbd { font: inherit; font-weight: 600; }
+
+.panel.holding [data-key]::after { opacity: 1; font-weight: 700; }
+#keys button { min-height: 0; padding: 0; font-size: 11px; color: inherit; opacity: 1; }
+.guide { display: flex; flex-direction: column; gap: 10px; border-top: 1px solid var(--line); padding-top: 10px; }
+.guide[hidden] { display: none; }
+.guide small { color: var(--muted); }
+.panel .guide { padding-right: 12px; }
+.guide h4 { margin: 0 0 4px; font-size: 12px; }
+.guide dl { display: grid; grid-template-columns: 1fr auto; gap: 3px 12px; margin: 0; }
+.guide dt { color: var(--muted); }
+.guide dd { margin: 0; text-align: right; font-weight: 600; }
+#resultKeys { margin-top: 12px; }
+#resultKeys .group-body { padding: 10px 12px; }
 
 /* 로딩 */
 #content.loading { align-items: center; text-align: center; padding-top: 12px; }

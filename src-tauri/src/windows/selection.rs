@@ -3,8 +3,11 @@
 use arboard::Clipboard;
 use std::{thread::sleep, time::Duration};
 use windows_sys::Win32::{
-    Foundation::HWND,
-    System::DataExchange::GetClipboardSequenceNumber,
+    Foundation::{CloseHandle, HWND},
+    System::{
+        DataExchange::GetClipboardSequenceNumber,
+        Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION},
+    },
     UI::{
         Input::KeyboardAndMouse::{
             GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_CONTROL,
@@ -41,9 +44,29 @@ pub fn origin() -> Option<super::Origin> {
     unsafe { GetWindowThreadProcessId(window, &mut process) };
     (process != std::process::id()).then(|| super::Origin {
         pid: window as isize as i32,
-        app: "windows".into(),
+        app: program(process),
         editable: None,
     })
+}
+
+/// 앱별 설정에 쓰는 실행 파일 이름. 예: "zalo.exe"
+fn program(process: u32) -> String {
+    let mut buffer = [0u16; 1024];
+    let mut length = buffer.len() as u32;
+    let found = unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process);
+        if handle.is_null() {
+            return "windows".into();
+        }
+        let found = QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut length);
+        CloseHandle(handle);
+        found != 0
+    };
+    let path = String::from_utf16_lossy(&buffer[..length as usize]);
+    match path.rsplit('\\').next() {
+        Some(name) if found && !name.is_empty() => name.to_lowercase(),
+        _ => "windows".into(),
+    }
 }
 
 /// 글이나 그림이 있던 클립보드는 되돌린다. 다른 형식은 보관하지 못한다.

@@ -122,6 +122,45 @@ public func stApplePackStatus(_ source: UnsafePointer<CChar>, _ target: UnsafePo
     return done.wait(timeout: .now() + 10) == .timedOut ? 2 : box.value
 }
 
+/// 이미지의 글자만 읽는다. 답은 original 에 담는다.
+@_cdecl("st_apple_recognize")
+public func stAppleRecognize(
+    _ data: UnsafePointer<UInt8>, _ length: Int, _ ui: UnsafePointer<CChar>
+) -> UnsafeMutablePointer<CChar>? {
+    let words = Words(code: String(cString: ui))
+    var reply = Reply()
+    do {
+        reply.original = try recognize(Data(bytes: data, count: length), words)
+    } catch let failure as Failure {
+        reply.error = failure.message
+    } catch {
+        reply.error = error.localizedDescription
+    }
+    return encode(reply)
+}
+
+/// 새로 설치한 앱의 첫 글자 인식은 시스템이 모델을 준비하느라 수십 초 걸린다. 앱을 켤 때 미리 한 번 읽어 둔다.
+@_cdecl("st_apple_warm_up")
+public func stAppleWarmUp() {
+    guard let context = CGContext(
+        data: nil, width: 360, height: 80, bitsPerComponent: 8, bytesPerRow: 0,
+        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+    else { return }
+    context.setFillColor(.white)
+    context.fill(CGRect(x: 0, y: 0, width: 360, height: 80))
+    let text = NSAttributedString(string: "Hello 안녕하세요", attributes: [.font: NSFont.systemFont(ofSize: 32)])
+    context.textPosition = CGPoint(x: 20, y: 28)
+    CTLineDraw(CTLineCreateWithAttributedString(text), context)
+    guard let image = context.makeImage(),
+        let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
+    else { return }
+    _ = try? recognize(png, Words(code: "en"))
+    png.withUnsafeBytes { bytes in
+        guard let start = bytes.bindMemory(to: UInt8.self).baseAddress else { return }
+        "en".withCString { stAppleFree(stAppleExtract(start, png.count, $0)) }
+    }
+}
+
 @_cdecl("st_apple_free")
 public func stAppleFree(_ pointer: UnsafeMutablePointer<CChar>?) {
     free(pointer)

@@ -15,51 +15,73 @@
         <ul id="codes" hidden></ul>
         <small id="cancelHint" data-i18n="cancelHint" hidden></small>
         <div id="truncated" data-i18n="truncated" hidden></div>
-        <button type="button" id="toggleOriginal" class="plain" aria-expanded="false" hidden></button>
+        <button type="button" id="toggleOriginal" data-shortcut="KeyO" class="plain" aria-expanded="false" hidden></button>
         <div id="original" hidden></div>
+        <div id="guide" class="guide" hidden></div>
       </div>
     </div>
     <section id="extra" hidden>
       <div class="extra-head">
         <small id="extraTitle"></small>
-        <button type="button" id="extraCopy" hidden></button>
+        <div class="status">
+        <select id="extraTone" data-i18n-label="tone" hidden></select>
+        <button type="button" id="extraCopy" data-shortcut="shift+KeyC" hidden></button>
+        </div>
       </div>
       <div class="extra-scroll">
         <div id="extraText"></div>
       </div>
     </section>
     <div class="actions" id="actions" hidden>
+      <button id="previousResult" data-i18n="recent" hidden>최근 번역</button>
       <button id="restart" data-i18n="restart">앱 다시 실행</button>
-      <button id="retry" data-i18n="retry">다시 시도</button>
+      <button id="retry" data-shortcut="KeyR" data-i18n="retry">다시 시도</button>
+      <span id="others" hidden></span>
+      <button id="sendImage" class="primary" data-i18n="sendImage" hidden>이미지로 보내기</button>
       <button id="captureArea" class="primary" hidden></button>
-      <button id="openSettings" class="primary">시스템 설정 열기</button>
+      <button id="openSettings" data-shortcut="Comma" class="primary">시스템 설정 열기</button>
     </div>
     <div class="tools" id="tools" hidden>
-      <button type="button" id="wider" data-i18n="wider">넓게</button>
-      <button type="button" id="narrower" data-i18n="narrower">좁게</button>
-      <button type="button" id="copyNote" data-i18n="copy">복사</button>
-      <button type="button" id="translateNote" data-i18n="translate">번역</button>
-      <button type="button" id="summarize" data-i18n="summarize">결과 요약</button>
-      <button type="button" id="findTasks" data-i18n="findTasks">할 일 뽑기</button>
-      <button type="button" id="addMore" data-i18n="addMore">더 담기</button>
-      <button type="button" id="saveCsv" data-i18n="saveCsv">CSV 저장</button>
-      <button type="button" id="saveExcel" data-i18n="saveExcel">Excel 저장</button>
-      <button type="button" id="clearBasket" data-i18n="clearBasket">비우기</button>
+      <button type="button" id="wider" data-shortcut="BracketRight" data-i18n="wider">넓게</button>
+      <button type="button" id="narrower" data-shortcut="BracketLeft" data-i18n="narrower">좁게</button>
+      <button type="button" id="copyNote" data-shortcut="KeyC" data-i18n="copy">복사</button>
+      <button type="button" id="translateNote" data-shortcut="Digit3" data-i18n="translate">번역</button>
+      <button type="button" id="summarize" data-shortcut="Digit1" data-i18n="summarize">결과 요약</button>
+      <button type="button" id="findTasks" data-shortcut="Digit2" data-i18n="findTasks">할 일 뽑기</button>
+      <button type="button" id="useImage" data-shortcut="KeyI" data-i18n="useImage" hidden>이미지로 다시</button>
+      <button type="button" id="addMore" data-shortcut="KeyN" data-i18n="addMore">더 담기</button>
+      <button type="button" id="saveCsv" data-shortcut="shift+KeyS" data-i18n="saveCsv">CSV 저장</button>
+      <button type="button" id="saveExcel" data-shortcut="KeyS" data-i18n="saveExcel">Excel 저장</button>
+      <button type="button" id="clearBasket" data-shortcut="Backspace" data-i18n="clearBasket">비우기</button>
     </div>
     <div class="bar" id="bar" hidden>
       <small id="engineName"></small>
-      <select id="engine" hidden></select>
+      <select id="engine" data-i18n-label="engine" hidden></select>
       <div class="status">
-        <select id="target">
+        <select id="tone" data-i18n-label="tone" hidden>
+          <option value="default" data-i18n="toneDefault">기본 말투</option>
+          <option value="polite" data-i18n="tonePolite">정중하게</option>
+          <option value="casual" data-i18n="toneCasual">친근하게</option>
+          <option value="friend" data-i18n="toneFriend">친구에게 (반말)</option>
+        </select>
+        <select id="target" data-i18n-label="language">
           <option value="Korean">한국어</option>
           <option value="English">English</option>
           <option value="Vietnamese">Tiếng Việt</option>
           <option value="Japanese">日本語</option>
           <option value="Simplified Chinese">中文(简体)</option>
         </select>
-        <button id="copy"></button>
-        <button id="replace" class="primary" data-i18n="replace" title="⌘↩" hidden>교체하기</button>
+        <button id="copy" data-shortcut="KeyC"></button>
+        <button id="replace" data-shortcut="Enter" class="primary" data-i18n="replace" hidden>교체하기</button>
       </div>
+    </div>
+    <div class="foot" id="foot">
+      <div id="history" hidden>
+        <button type="button" id="older" class="plain" data-shortcut="BracketLeft" data-i18n-label="older">‹</button>
+        <span id="place"></span>
+        <button type="button" id="newer" class="plain" data-shortcut="BracketRight" data-i18n-label="newer">›</button>
+      </div>
+      <div id="keys" hidden></div>
     </div>
   </div>
   <script src="i18n.js"></script>

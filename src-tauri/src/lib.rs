@@ -4,6 +4,8 @@ mod capture;
 mod chatgpt;
 mod clip;
 mod codes;
+mod flow;
+mod history;
 mod i18n;
 mod page;
 mod save;
@@ -54,8 +56,8 @@ struct PageSteps {
 #[derive(Clone)]
 enum Retry {
     Start(Action),      // 선택·캡처부터
-    // 읽어 둔 내용을 다시 번역 (메모리에만 보관). 결과 창에서 고른 언어와 엔진
-    Translate(Input, Option<String>, Option<String>),
+    // 읽어 둔 내용을 다시 번역
+    Translate(flow::Job),
 }
 
 const TRAY: &str = "tray";
@@ -67,6 +69,8 @@ struct AppState {
     retry: Mutex<Option<Retry>>,
     busy: AtomicBool,
     request: AtomicU64, // 새 요청이 오면 이전 결과는 버린다
+    task: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>, // 진행 중인 번역
+    history: Mutex<history::History<flow::Entry>>,
     notice: Mutex<Option<Notice>>,
     source: Mutex<Option<Source>>, // 교체하기가 돌아갈 곳
     page: Mutex<Option<page::Levels>>, // 가져온 본문 후보
@@ -87,6 +91,13 @@ struct Source {
     origin: selection::Origin,
     text: String,
     writing: bool, // 내 번역 언어로 쓴 글을 보낼 언어로 옮기는 중
+}
+
+impl Source {
+    /// 읽는 글이 아니라 보낼 글인지
+    fn composing(&self) -> bool {
+        self.writing || self.origin.editable == Some(true)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -182,7 +193,7 @@ fn show_settings(app: &AppHandle) {
 }
 
 fn show_failure(app: &AppHandle, message: &str, fix: Option<Fix>) {
-    show_panel(app, Panel::Failure(Failure { message: message.into(), fix }));
+    show_panel(app, Panel::Failure(Failure { message: message.into(), fix, engine: None }));
 }
 
 /// 설정 창을 열 때 보여줄 화면과 이유
@@ -266,7 +277,8 @@ fn start(app: &AppHandle, action: Action) {
     if state.busy.swap(true, Ordering::SeqCst) {
         return;
     }
-    let id = state.request.fetch_add(1, Ordering::SeqCst) + 1;
+    let id = flow::begin(&state);
+    state.history.lock().unwrap().archive(); // 이전 결과의 이미지와 교체할 곳은 잊는다
     *state.source.lock().unwrap() = None;
     *state.view.lock().unwrap() = None;
     state.codes.lock().unwrap().clear();
@@ -316,11 +328,6 @@ fn start(app: &AppHandle, action: Action) {
             copy_and_show(app.clone(), png.clone(), id, matches!(action, Action::More)).await;
             return;
         }
-        if let Input::Image(png) = &input {
-            let png = png.clone();
-            let found = tauri::async_runtime::spawn_blocking(move || apple::codes(&png)).await.unwrap_or_default();
-            *state.codes.lock().unwrap() = found;
-        }
         let mut settings = settings;
         let mut chosen = None;
         if let Input::Text(text) = &input {
@@ -334,8 +341,7 @@ fn start(app: &AppHandle, action: Action) {
                 *state.source.lock().unwrap() = Some(Source { origin, text: text.clone(), writing });
             }
         }
-        *state.retry.lock().unwrap() = Some(Retry::Translate(input.clone(), chosen, None));
-        translate_and_show(app.clone(), input, settings, api_key, id).await;
+        flow::launch(&app, flow::Job::new(input, chosen), settings, api_key, id);
     });
 }
 
@@ -507,7 +513,7 @@ fn show_basket(app: &AppHandle) {
 /// 메뉴 막대에서 담기 목록을 연다.
 fn open_basket(app: &AppHandle) {
     let state = app.state::<AppState>();
-    state.request.fetch_add(1, Ordering::SeqCst);
+    flow::begin(&state);
     *state.source.lock().unwrap() = None;
     state.codes.lock().unwrap().clear();
     show_basket(app);
@@ -685,123 +691,6 @@ fn pointer_over(app: &AppHandle, window: &tauri::WebviewWindow) -> bool {
     (0.0..f64::from(size.width)).contains(&x) && (0.0..f64::from(size.height)).contains(&y)
 }
 
-async fn translate_and_show(
-    app: AppHandle,
-    input: Input,
-    settings: Settings,
-    api_key: String,
-    id: u64,
-) {
-    show_panel(&app, Panel::Loading);
-    let target = settings.language.clone();
-    let engine = match (settings.engine, settings.provider) {
-        (Engine::Apple, _) => "apple",
-        (Engine::Ai, Provider::Claude) => "claude",
-        (Engine::Ai, Provider::Gemini) => "gemini",
-        (Engine::Ai, Provider::ChatGpt) => "chatgpt",
-    };
-    let result = match settings.engine {
-        Engine::Apple => {
-            let language = settings.language.clone();
-            tauri::async_runtime::spawn_blocking(move || apple::translate(input, &language))
-                .await
-                .unwrap_or_else(|e| Err(e.to_string().into()))
-        }
-        Engine::Ai => {
-            let subscription = settings.uses_subscription();
-            let key = if subscription { chatgpt::access_token().await } else { Ok(api_key) };
-            match key {
-                Ok(api_key) => {
-                    let config = Config {
-                        provider: settings.provider,
-                        model: settings.model().trim().to_string(),
-                        api_key,
-                        language: settings.language.clone(),
-                        subscription,
-                    };
-                    translator::translate(input, config).await
-                }
-                Err(message) => Err(Failure { message, fix: Some(Fix::Settings) }),
-            }
-        }
-    };
-
-    // 그사이 새 요청이 있었거나 창을 닫았으면 버린다.
-    let visible = app
-        .get_webview_window("main")
-        .is_some_and(|w| w.is_visible().unwrap_or(false));
-    let original = app.state::<AppState>().source.lock().unwrap().as_ref().and_then(|s| {
-        // 입력창인지 알 수 없으면, 내가 쓴 글일 때만 바꿔 넣게 한다.
-        s.origin.editable.unwrap_or(s.writing).then(|| s.text.trim().to_string())
-    });
-    if app.state::<AppState>().request.load(Ordering::SeqCst) == id && visible {
-        show_panel(
-            &app,
-            match result {
-                Ok(t) => Panel::Success(Translation {
-                    replaceable: !t.truncated && original.is_some_and(|o| o != t.translation),
-                    target,
-                    engine: engine.into(),
-                    ..t
-                }),
-                // 글 없이 코드만 있는 영역
-                Err(e) => match app.state::<AppState>().codes.lock().unwrap().is_empty() {
-                    true => Panel::Failure(e),
-                    false => Panel::Note {
-                        summary: tr("코드를 읽었습니다", "Code found", "Đã đọc mã").into(),
-                        preview: String::new(),
-                        tools: false,
-                        page: None,
-                    },
-                },
-            },
-        );
-    }
-}
-
-#[tauri::command]
-fn retry(app: AppHandle, state: State<AppState>, language: Option<String>, engine: Option<String>) {
-    let retry = state.retry.lock().unwrap().clone(); // 아래에서 다시 잠그므로 먼저 푼다
-    let Some(retry) = retry else {
-        return;
-    };
-    match retry {
-        Retry::Translate(input, chosen, chosen_engine) => {
-            let mut settings = state.settings.lock().unwrap().clone();
-            let chosen = language
-                .filter(|l| LANGUAGES.iter().any(|(v, _)| v == l))
-                .or(chosen);
-            if let Some(language) = &chosen {
-                settings.language = language.clone(); // 내 번역 언어는 바꾸지 않는다
-                remember_send_language(&state, language);
-            }
-            let engine = engine.or(chosen_engine);
-            if let Some(engine) = &engine {
-                use_engine(&mut settings, engine); // 저장하지 않는다
-            }
-            *state.retry.lock().unwrap() = Some(Retry::Translate(input.clone(), chosen, engine));
-            let Some(api_key) = api_key_or_settings(&app, &settings) else {
-                return;
-            };
-            let id = state.request.fetch_add(1, Ordering::SeqCst) + 1;
-            tauri::async_runtime::spawn(translate_and_show(app.clone(), input, settings, api_key, id));
-        }
-        Retry::Start(action) => {
-            // 글을 선택했던 앱으로 초점을 돌려준 뒤 처음부터 다시 한다.
-            #[cfg(target_os = "macos")]
-            let _ = app.hide();
-            tauri::async_runtime::spawn(async move {
-                let _ = tauri::async_runtime::spawn_blocking(|| {
-                    std::thread::sleep(std::time::Duration::from_millis(250));
-                })
-                .await;
-                let target = app.clone();
-                let _ = app.run_on_main_thread(move || start(&target, action));
-            });
-        }
-    }
-}
-
 const PROVIDERS: [(&str, Provider); 3] = [
     ("claude", Provider::Claude),
     ("gemini", Provider::Gemini),
@@ -837,13 +726,14 @@ fn use_engine(settings: &mut Settings, engine: &str) {
     }
 }
 
-/// 결과 창에서 고를 수 있는 번역 엔진
+/// 결과 창에서 고를 수 있는 번역 엔진. AI 는 설정한 것이 먼저 온다.
 #[tauri::command]
 fn get_engines(state: State<AppState>) -> Vec<&'static str> {
     let settings = state.settings.lock().unwrap().clone();
     let apple = apple::available().then_some("apple");
-    let ai = PROVIDERS.iter().filter(|(_, p)| ai_auth(&settings, *p).is_some()).map(|(name, _)| *name);
-    apple.into_iter().chain(ai).collect()
+    let mut ai: Vec<_> = PROVIDERS.iter().filter(|(_, p)| ai_auth(&settings, *p).is_some()).collect();
+    ai.sort_by_key(|(_, p)| *p != settings.provider);
+    apple.into_iter().chain(ai.into_iter().map(|(name, _)| *name)).collect()
 }
 
 /// 쓰는 중에 고른 언어는 앱별로 기억한다.
@@ -871,7 +761,8 @@ async fn replace_selection(app: AppHandle) {
     if state.busy.swap(true, Ordering::SeqCst) {
         return;
     }
-    state.request.fetch_add(1, Ordering::SeqCst);
+    flow::begin(&state);
+    state.history.lock().unwrap().archive();
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.hide();
     }
@@ -889,13 +780,14 @@ async fn replace_selection(app: AppHandle) {
         return; // 바뀐 글이 그 자리에 보이므로 알림으로 초점을 건드리지 않는다
     }
     selection::copy_text(&translation);
-    let id = state.request.fetch_add(1, Ordering::SeqCst) + 1;
+    let id = flow::begin(&state);
+    let paste = if cfg!(windows) { "Ctrl+V" } else { "⌘V" };
     show_panel(&app, Panel::Note {
         summary: tr(
-            "바꾸지 못해 번역문을 복사했습니다. ⌘V 로 붙여 넣으세요.",
-            "Couldn’t replace. The translation is copied; paste with ⌘V.",
-            "Không thay thế được. Đã sao chép bản dịch, hãy dán bằng ⌘V.",
-        ).into(),
+            "바꾸지 못해 번역문을 복사했습니다. {} 로 붙여 넣으세요.",
+            "Couldn’t replace. The translation is copied; paste with {}.",
+            "Không thay thế được. Đã sao chép bản dịch, hãy dán bằng {}.",
+        ).replace("{}", paste),
         preview: translation,
         tools: false,
         page: None,
@@ -918,19 +810,11 @@ async fn ai_config(app: &AppHandle, settings: &Settings) -> Result<Config, Failu
     };
     let mut settings = settings.clone();
     settings.provider = provider;
-    let subscription = provider == Provider::ChatGpt && auth == Auth::Subscription;
-    let api_key = if subscription {
-        chatgpt::access_token().await.map_err(Failure::from)?
-    } else {
-        keychain::read(provider)
-    };
-    Ok(Config {
-        provider,
-        model: settings.model().trim().to_string(),
-        api_key,
-        language: settings.language.clone(),
-        subscription,
-    })
+    settings.engine = Engine::Ai;
+    settings.chatgpt_auth = auth;
+    let api_key = if settings.uses_subscription() { String::new() } else { keychain::read(provider) };
+    let api_key = flow::access_key(&settings, api_key).await.map_err(Failure::from)?;
+    Ok(Config::new(&settings, api_key))
 }
 
 #[derive(serde::Serialize)]
@@ -938,6 +822,7 @@ struct Extra {
     text: String,
     engine: &'static str,
     truncated: bool,
+    tone: Option<settings::Tone>, // 번역일 때만
 }
 
 /// Windows 의 영역 선택 창이 고른 영역을 알린다.
@@ -951,7 +836,7 @@ fn finish_capture(app: AppHandle, area: Option<serde_json::Value>) {
 
 /// 지금 결과의 글로 요약하거나 할 일을 뽑는다. 다시 캡처하지 않는다.
 #[tauri::command]
-async fn run_task(app: AppHandle, task: Option<Task>) -> Result<Extra, String> {
+async fn run_task(app: AppHandle, task: Option<Task>, tone: Option<settings::Tone>, engine: Option<String>) -> Result<Extra, String> {
     let state = app.state::<AppState>();
     let text = match &*state.panel.lock().unwrap() {
         Panel::Success(t) if !t.original.is_empty() => t.original.clone(),
@@ -965,53 +850,21 @@ async fn run_task(app: AppHandle, task: Option<Task>) -> Result<Extra, String> {
     let id = state.request.load(Ordering::SeqCst);
     let settings = state.settings.lock().unwrap().clone();
     let Some(task) = task else {
-        return translate_below(&app, text, settings, id).await;
+        let mut settings = settings;
+        if let Some(engine) = &engine {
+            use_engine(&mut settings, engine); // 저장하지 않는다
+        }
+        return flow::translate_below(&app, text, settings, tone, id).await;
     };
     let config = ai_config(&app, &settings).await.map_err(|e| e.message)?;
-    let engine = match config.provider {
-        Provider::Claude => "claude",
-        Provider::Gemini => "gemini",
-        Provider::ChatGpt => "chatgpt",
-    };
+    let engine = config.provider.name();
     let (text, truncated) = translator::analyze(task, text, config, &today())
         .await
         .map_err(|e| e.message)?;
     if state.request.load(Ordering::SeqCst) != id {
         return Err(String::new()); // 그사이 다른 결과가 떴다
     }
-    Ok(Extra { text, engine, truncated })
-}
-
-/// 가져온 글을 설정한 엔진으로 번역한다. 원래 결과는 그대로 둔다.
-async fn translate_below(app: &AppHandle, text: String, settings: Settings, id: u64) -> Result<Extra, String> {
-    let Some(api_key) = api_key_or_settings(app, &settings) else {
-        return Err(String::new());
-    };
-    let input = Input::Text(text);
-    let (result, engine) = if settings.engine == Engine::Apple {
-        let language = settings.language.clone();
-        let result = tauri::async_runtime::spawn_blocking(move || apple::translate(input, &language))
-            .await
-            .map_err(|e| e.to_string())?;
-        (result, "apple")
-    } else {
-        let subscription = settings.uses_subscription();
-        let api_key = if subscription { chatgpt::access_token().await? } else { api_key };
-        let engine = PROVIDERS.iter().find(|(_, p)| *p == settings.provider).map_or("", |(name, _)| *name);
-        let config = Config {
-            provider: settings.provider,
-            model: settings.model().trim().to_string(),
-            api_key,
-            language: settings.language.clone(),
-            subscription,
-        };
-        (translator::translate(input, config).await, engine)
-    };
-    let translation = result.map_err(|e| e.message)?;
-    if app.state::<AppState>().request.load(Ordering::SeqCst) != id {
-        return Err(String::new());
-    }
-    Ok(Extra { text: translation.translation, engine, truncated: translation.truncated })
+    Ok(Extra { text, engine, truncated, tone: None })
 }
 
 fn today() -> String {
@@ -1050,7 +903,7 @@ fn open_system_settings(app: AppHandle, pane: Fix) {
         }
         Fix::Screen => "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
         Fix::Language => "x-apple.systempreferences:com.apple.Localization-Settings.extension",
-        Fix::Capture | Fix::Settings => return, // 시스템 설정 화면이 없는 동작
+        Fix::Capture | Fix::Settings | Fix::Image => return, // 시스템 설정 화면이 없는 동작
     };
     let _ = std::process::Command::new("/usr/bin/open").arg(url).status();
 }
@@ -1253,8 +1106,9 @@ fn save_settings(
     autostart: bool,
 ) -> Result<(), String> {
     let previous = state.settings.lock().unwrap().clone();
-    // 앱별로 기억한 언어는 화면이 아니라 여기서 지킨다. 기본 보낼 언어를 바꾸면 비운다.
+    // 앱별로 기억한 언어와 말투는 화면이 아니라 여기서 지킨다. 기본값을 바꾸면 그 기억은 비운다.
     let mut settings = settings;
+    settings.tones = if settings.engine == Engine::Apple || settings.tone == previous.tone { previous.tones.clone() } else { Default::default() };
     settings.send_languages = if settings.send_language == previous.send_language {
         previous.send_languages.clone()
     } else {
@@ -1348,10 +1202,15 @@ fn tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         menu.remove(&page)?;
         menu.remove(&copy)?;
     }
+    let below_actions = if cfg!(target_os = "macos") { 4 } else { 2 };
     let count = app.state::<AppState>().basket.lock().unwrap().len();
     if count > 0 {
         let label = format!("{} ({count})", tr("담기 목록", "Collected", "Danh sách đã gom"));
-        menu.insert(&MenuItem::with_id(app, "basket", label, true, None::<&str>)?, 4)?;
+        menu.insert(&MenuItem::with_id(app, "basket", label, true, None::<&str>)?, below_actions)?;
+    }
+    if app.state::<AppState>().history.lock().unwrap().place().count > 0 {
+        let label = tr("최근 번역", "Recent Translations", "Bản dịch gần đây");
+        menu.insert(&MenuItem::with_id(app, "recent", label, true, None::<&str>)?, below_actions)?;
     }
     Ok(menu)
 }
@@ -1467,6 +1326,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
             "copy" => start(app, Action::Copy),
             "page" => start(app, Action::Page),
             "basket" => open_basket(app),
+            "recent" => flow::open_recent(app),
             "settings" => show_settings(app),
             "quit" => app.exit(0),
             id => {
@@ -1503,7 +1363,10 @@ pub fn run() {
             get_settings,
             save_settings,
             get_status,
-            retry,
+            flow::retry,
+            flow::close_panel,
+            flow::get_history,
+            flow::history_step,
             open_system_settings,
             restart_app,
             pause_shortcuts,
@@ -1527,7 +1390,7 @@ pub fn run() {
 
             let path = app.path().app_config_dir()?.join("settings.json");
             let first_run = !path.exists();
-            let settings = Settings::load(&path);
+            let (settings, damaged) = Settings::load(&path);
             let handle = app.handle().clone();
             let needs_key = settings.engine == Engine::Ai
                 && if settings.uses_subscription() {
@@ -1542,6 +1405,8 @@ pub fn run() {
                 retry: Mutex::new(None),
                 busy: AtomicBool::new(false),
                 request: AtomicU64::new(0),
+                task: Mutex::new(None),
+                history: Mutex::new(history::History::new()),
                 notice: Mutex::new(None),
                 source: Mutex::new(None),
                 view: Mutex::new(None),
@@ -1551,11 +1416,18 @@ pub fn run() {
                 page: Mutex::new(None),
             });
             i18n::set(settings.ui_language);
+            apple::warm_up();
             build_tray(&handle)?;
             set_titles(&handle)?;
             style_windows(&handle, &settings);
             if let Err(e) = register_shortcuts(&handle, &settings) {
                 show_settings_for(&handle, "shortcuts", e);
+            } else if damaged {
+                show_settings_for(&handle, "general", tr(
+                    "설정 파일 일부를 읽지 못해 그 값만 기본값으로 바꿨습니다. 원본은 settings.broken.json 으로 남겼습니다.",
+                    "Part of the settings file couldn’t be read, so those values were reset. The original is kept as settings.broken.json.",
+                    "Không đọc được một phần tệp cài đặt nên các giá trị đó đã về mặc định. Bản gốc được giữ ở settings.broken.json.",
+                ).into());
             } else if needs_key && !first_run {
                 missing_key_notice(&handle);
             } else if first_run {
@@ -1572,6 +1444,9 @@ pub fn run() {
                     return capture::win::finish(window.app_handle(), None);
                 }
                 let _ = window.hide();
+                if window.label() == "main" {
+                    flow::begin(&window.app_handle().state::<AppState>()); // 진행 중인 번역을 멈춘다
+                }
                 if window.label() == "settings" {
                     // 녹화 중에 닫아도 단축키가 꺼진 채 남지 않게
                     let app = window.app_handle();

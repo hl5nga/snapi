@@ -1,6 +1,5 @@
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
-const { getCurrentWindow } = window.__TAURI__.window;
 const $ = (id) => document.getElementById(id);
 
 // 모델 출력은 항상 textContent 로만 넣는다 (HTML 로 해석하지 않음).
@@ -16,6 +15,8 @@ function render(next) {
   const failed = kind === "failure";
   const note = kind === "note";
   resetExtra();
+  $("guide").hidden = true;
+  $("content").removeAttribute("aria-busy");
   $("translation").textContent = ok ? value.translation : failed ? value.message : note ? value.summary : t("loading");
   $("preview").textContent = note ? value.preview : "";
   $("preview").hidden = !(note && value.preview);
@@ -28,14 +29,15 @@ function render(next) {
     $("engineName").textContent = ENGINES[value.engine] ?? t("appleEngine");
     showEngines(value.engine);
     $("target").value = value.target;
+    $("tone").value = value.tone;
     $("copy").classList.toggle("primary", !value.replaceable);
     $("replace").hidden = !value.replaceable;
     $("replace").disabled = false;
     $("copy").textContent = t("copy");
-    $("copy").title = "⌘C";
   }
   const tools = ok || (note && value.tools && value.preview);
   $("tools").hidden = !tools;
+  $("useImage").hidden = !(ok && value.from_image);
   $("translateNote").hidden = !note;
   $("copyNote").hidden = !note;
   $("copyNote").textContent = t("copy");
@@ -46,10 +48,13 @@ function render(next) {
   $("narrower").disabled = !page?.narrower;
   $("preview").classList.toggle("prose", Boolean(page));
   $("actions").hidden = !failed;
+  $("sendImage").hidden = !(failed && value.fix === "image");
+  showOthers(next);
+  showHistory(next);
   showCopied(next);
   showCodes(next);
   const capture = failed && value.fix === "capture";
-  $("openSettings").hidden = !(failed && value.fix) || capture;
+  $("openSettings").hidden = !(failed && value.fix) || capture || value.fix === "image";
   $("openSettings").textContent = t(failed && value.fix === "settings" ? "openSettings" : "openSystemSettings");
   $("captureArea").hidden = !capture;
   $("captureArea").textContent = t("imageShortcut");
@@ -63,12 +68,58 @@ function render(next) {
   fit();
 }
 
+// 번역이 도착하는 대로 보여준다. 다 오면 render 가 결과로 바꾼다.
+function showPartial(text) {
+  if (panel.kind !== "loading") return;
+  $("translation").textContent = text;
+  $("spinner").hidden = true;
+  $("content").classList.remove("loading");
+  $("content").setAttribute("aria-busy", "true"); // 조각마다 읽어 주지 않게
+}
+
+// 실패하면 쓸 수 있는 다른 엔진을 바로 고르게 한다.
+async function showOthers(shown) {
+  $("others").hidden = true;
+  $("others").replaceChildren();
+  const { kind, value } = shown;
+  if (kind !== "failure" || !value.engine) return;
+  const engines = ((await invoke("get_engines")) ?? []).filter((id) => id !== value.engine);
+  if (panel !== shown || !engines.length) return;
+  $("others").replaceChildren(
+    ...engines.map((engine) => button(t("withEngine").replace("{engine}", ENGINES[engine] ?? "Apple"), () => invoke("retry", { engine }))),
+  );
+  $("others").firstChild.dataset.shortcut = "KeyE";
+  $("others").hidden = false;
+  labelKeys();
+  fit();
+}
+
+// 최근 번역 사이를 오간다. 실패했을 때는 마지막 번역으로 돌아간다.
+async function showHistory(shown) {
+  $("history").hidden = true;
+  $("previousResult").hidden = true;
+  const { kind } = shown;
+  if (kind !== "success" && kind !== "failure") return;
+  const { at, count } = await invoke("get_history");
+  if (panel !== shown) return;
+  $("previousResult").hidden = kind !== "failure" || !count;
+  $("history").hidden = kind !== "success" || count < 2;
+  $("place").textContent = `${at} / ${count}`;
+  $("older").disabled = at <= 1;
+  $("newer").disabled = at >= count;
+  fit();
+}
+
 // 쓸 수 있는 엔진이 둘 이상이면 이름 대신 고를 수 있게 한다.
 async function showEngines(current) {
+  const shown = panel;
   $("engine").hidden = true;
   $("engineName").hidden = false;
+  $("tone").hidden = true;
   const engines = (await invoke("get_engines")) ?? [];
-  if (panel.kind !== "success" || panel.value.engine !== current || engines.length < 2) return;
+  if (panel !== shown) return;
+  showTones($("tone"), current, engines);
+  if (engines.length < 2) return fit();
   if (!engines.includes(current)) engines.unshift(current);
   $("engine").replaceChildren(...engines.map((id) => new Option(ENGINES[id] ?? "Apple", id)));
   $("engine").value = current;
@@ -76,6 +127,17 @@ async function showEngines(current) {
   $("engine").hidden = false;
   $("engineName").hidden = true;
   fit();
+}
+
+// Apple 번역은 말투를 지원하지 않는다. 고르면 AI 로 보내 다시 번역하므로 어디로 보내는지 적는다.
+function showTones(select, current, engines) {
+  const ai = current === "apple" ? engines.find((id) => id !== "apple") : null;
+  select.hidden = current === "apple" && !ai;
+  for (const option of select.options) {
+    const name = t(option.dataset.i18n);
+    option.textContent = ai && option.value !== "default" ? `${name} · ${ENGINES[ai]}` : name;
+  }
+  select.dataset.engine = ai ?? "";
 }
 
 function button(label, action) {
@@ -179,18 +241,102 @@ function showDisclosure() {
   $("toggleOriginal").textContent = `${open ? "▾" : "▸"} ${t("original")}`;
 }
 
+// 단축키는 창이 선택돼 있을 때만 동작한다. 버튼에는 data-shortcut 을 적고 화면 표시는 CSS 가 붙인다.
+let mac = true;
+function labelKeys() {
+  for (const button of document.querySelectorAll("[data-shortcut]")) button.dataset.key = keyLabel(button.dataset.shortcut, mac);
+}
+
+// 버튼이 없는 단축키는 창 아래에 모아 보여준다.
+function showKeys() {
+  const list = [["Esc", t("keyClose")]];
+  if (panel.kind === "success" || (panel.kind === "note" && panel.value.preview)) list.push([mac ? "↩" : "Enter", t("copy")]);
+  if (!$("bar").hidden) {
+    if (!$("engine").hidden) list.push([keyLabel("KeyE", mac), t("engine")]);
+    list.push([keyLabel("KeyL", mac), t("language")]);
+  }
+  const guide = button("", toggleGuide);
+  guide.className = "plain";
+  guide.setAttribute("aria-expanded", String(!$("guide").hidden));
+  guide.append(line("kbd", "", keyLabel("Slash", mac)), ` ${t("keyGuide")}`);
+  $("keys").replaceChildren(
+    ...list.map(([key, name]) => {
+      const entry = document.createElement("span");
+      entry.append(line("kbd", "", key), ` ${name}`);
+      return entry;
+    }),
+    guide,
+  );
+  // 읽는 중에는 "Esc로 닫기" 안내가 따로 있다.
+  $("keys").hidden = !$("cancelHint").hidden;
+}
+
+// 전체 단축키 안내를 결과 아래에 펼친다.
+function toggleGuide() {
+  const open = $("guide").hidden;
+  $("guide").hidden = !open;
+  if (open) $("guide").replaceChildren(line("small", "", t("guideNote")), ...guideNodes(mac));
+  fit();
+  if (open) $("guide").scrollIntoView({ block: "nearest" });
+}
+
+function pressShortcut(e) {
+  if (!(mac ? e.metaKey : e.ctrlKey) || e.altKey) return false;
+  if (e.code === "Slash") {
+    toggleGuide();
+    return true;
+  }
+  if (e.code === "KeyE" && !e.shiftKey && !$("bar").hidden && !$("engine").hidden) {
+    const select = $("engine");
+    select.selectedIndex = (select.selectedIndex + 1) % select.options.length;
+    select.dispatchEvent(new Event("change"));
+    return true;
+  }
+  if (e.code === "KeyL" && !e.shiftKey && !$("bar").hidden) {
+    $("target").focus();
+    return true;
+  }
+  const code = e.code === "NumpadEnter" ? "Enter" : e.code;
+  const spec = e.shiftKey ? `shift+${code}` : code;
+  if (spec === "KeyC") return false; // 드래그해 둔 글은 그대로 복사되게 따로 처리한다
+  const button = [...document.querySelectorAll(`[data-shortcut="${spec}"]`)].find((b) => b.offsetParent && !b.disabled);
+  button?.click();
+  return Boolean(button);
+}
+
 // 글이 많을수록 넓게, 높이는 내용에 맞춘다. 아래 칸은 따로 스크롤된다.
 function fit() {
+  showKeys();
   const length = $("translation").textContent.length + $("preview").textContent.length;
   const extra = $("extra").hidden ? 0 : $("extraText").textContent.length;
   const wideTable = !$("preview").hidden && !$("preview").classList.contains("prose") && $("preview").scrollWidth > $("preview").clientWidth;
   const most = Math.max(length, extra);
-  const width = wideTable || most > 1200 ? 640 : most > 400 ? 520 : 420;
+  const crowded = !$("bar").hidden && !$("tone").hidden; // 말투까지 한 줄에 들어가게
+  const width = wideTable || most > 1200 ? 640 : most > 400 || crowded ? 520 : 420;
 
   const foot = $("bar").hidden ? $("actions") : $("bar");
   const tools = $("tools").hidden ? 0 : $("tools").offsetHeight + 10;
   const below = $("extra").hidden ? 0 : Math.max(160, $("extraText").offsetHeight + 52) + 10;
-  invoke("fit_window", { width, height: $("content").offsetHeight + below + tools + foot.offsetHeight + 58 });
+  // 글 칸은 최소 높이(56px)보다 줄지 않는다.
+  resize(width, Math.max(56, $("content").offsetHeight) + below + tools + foot.offsetHeight + 58 + ($("foot").offsetHeight ? $("foot").offsetHeight + 10 : 0));
+}
+
+// macOS 는 요청한 높이에 타이틀 바를 포함하기도 한다. 실제 화면 높이를 재서 모자란 만큼 더한다.
+let chrome = 0;
+let resizeRun = 0;
+
+async function resize(width, height) {
+  const run = ++resizeRun;
+  const wanted = Math.max(180, height);
+  await invoke("fit_window", { width, height: wanted + chrome });
+  await new Promise((done) => setTimeout(done, 150));
+  // 화면 높이 제한에 걸릴 만큼 큰 창은 재지 않는다.
+  if (run !== resizeRun || wanted > screen.availHeight * 0.7) return;
+  const short = wanted - innerHeight;
+  if (short > 1 && chrome + short <= 60) {
+    chrome += short;
+    await invoke("fit_window", { width, height: wanted + chrome });
+  }
 }
 
 // 요약·할 일은 같은 창의 결과 아래에 펼친다.
@@ -205,18 +351,25 @@ function resetExtra() {
 const TITLES = { summary: "summarize", tasks: "findTasks", translate: "translate" };
 const BELOW = ["translateNote", "summarize", "findTasks"];
 
-async function runTask(kind) {
+async function runTask(kind, { tone = null, engine = null } = {}) {
   const run = ++extraRun;
   const title = t(TITLES[kind]);
   $("extra").hidden = false;
   $("extraTitle").textContent = title;
   $("extraText").textContent = t("working");
   $("extraCopy").hidden = true;
+  $("extraTone").hidden = true;
   for (const id of BELOW) $(id).disabled = true;
   fit();
   try {
-    const result = await invoke("run_task", { task: kind === "translate" ? null : kind });
+    const result = await invoke("run_task", { task: kind === "translate" ? null : kind, tone, engine });
+    const engines = result.tone ? await invoke("get_engines") : [];
     if (run !== extraRun) return;
+    if (result.tone) {
+      showTones($("extraTone"), result.engine, engines);
+      $("extraTone").value = result.tone;
+      $("extraTone").dataset.current = result.engine;
+    }
     $("extraTitle").textContent = `${title} · ${ENGINES[result.engine] ?? "Apple"}`;
     $("extraText").textContent = result.truncated ? `${result.text}\n${t("truncated")}` : result.text;
     $("extraCopy").hidden = false;
@@ -242,6 +395,10 @@ $("narrower").addEventListener("click", () => invoke("page_step", { step: -1 }))
 $("replace").addEventListener("click", replaceSelection);
 $("summarize").addEventListener("click", () => runTask("summary"));
 $("findTasks").addEventListener("click", () => runTask("tasks"));
+$("extraTone").append(...[...$("tone").options].map((option) => option.cloneNode(true)));
+$("extraTone").addEventListener("change", ({ target }) =>
+  runTask("translate", { tone: target.value, engine: target.dataset.engine || target.dataset.current }),
+);
 $("translateNote").addEventListener("click", () => runTask("translate"));
 $("copyNote").addEventListener("click", copy);
 $("addMore").addEventListener("click", () => invoke("add_more"));
@@ -275,24 +432,38 @@ $("engine").addEventListener("change", (e) => invoke("retry", { engine: e.target
 $("target").addEventListener("change", (e) => invoke("retry", { language: e.target.value }));
 $("openSettings").addEventListener("click", () => invoke("open_system_settings", { pane: panel.value.fix }));
 $("captureArea").addEventListener("click", () => invoke("capture_area"));
+$("tone").addEventListener("change", (e) => invoke("retry", { tone: e.target.value, engine: e.target.dataset.engine || null }));
+$("useImage").addEventListener("click", () => invoke("retry", { image: true }));
+$("sendImage").addEventListener("click", () => invoke("retry", { image: true }));
+$("older").addEventListener("click", () => invoke("history_step", { step: -1 }));
+$("newer").addEventListener("click", () => invoke("history_step", { step: 1 }));
+$("previousResult").addEventListener("click", () => invoke("history_step", { step: 0 }));
 $("retry").addEventListener("click", () => invoke("retry"));
 $("restart").addEventListener("click", () => invoke("restart_app"));
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" || ((e.metaKey || e.ctrlKey) && e.code === "KeyW")) {
+  const mod = e.metaKey || e.ctrlKey;
+  if (e.key === "Escape" || (mod && e.code === "KeyW")) {
     e.preventDefault();
-    getCurrentWindow().hide();
-  } else if ((e.metaKey || e.ctrlKey) && e.code === "KeyC" && !String(getSelection())) {
+    invoke("close_panel");
+  } else if (pressShortcut(e)) {
+    e.preventDefault();
+  } else if (mod && !e.shiftKey && e.code === "KeyC" && !String(getSelection())) {
     e.preventDefault();
     copy(); // 드래그해 둔 글이 없으면 번역 전체
-  } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-    e.preventDefault();
-    replaceSelection();
-  } else if (e.key === "Enter" && e.target === document.body) {
+  } else if (e.key === "Enter" && !mod && e.target === document.body) {
     copy();
   }
 });
 
-function setAppearance({ mac, language, theme }) {
+// ⌘(Windows 는 Ctrl)를 누르고 있으면 버튼의 단축키를 진하게 보여준다.
+const holding = (on) => document.body.classList.toggle("holding", on);
+addEventListener("keydown", (e) => e.key === (mac ? "Meta" : "Control") && holding(true));
+addEventListener("keyup", (e) => e.key === (mac ? "Meta" : "Control") && holding(false));
+addEventListener("blur", () => holding(false));
+
+function setAppearance({ mac: isMac, language, theme }) {
+  mac = isMac;
+  labelKeys();
   document.documentElement.classList.toggle("windows", !mac);
   applyTheme(theme);
   applyLanguage(language);
@@ -300,8 +471,9 @@ function setAppearance({ mac, language, theme }) {
 }
 
 const resized = new ResizeObserver(fit);
-for (const id of ["content", "extraText", "tools", "bar", "actions"]) resized.observe($(id));
+for (const id of ["content", "extraText", "tools", "bar", "actions", "foot"]) resized.observe($(id));
 
 listen("panel", (e) => render(e.payload));
+listen("partial", (e) => showPartial(e.payload));
 listen("appearance", (e) => setAppearance(e.payload));
 invoke("get_appearance").then(setAppearance).then(() => invoke("get_panel")).then(render);

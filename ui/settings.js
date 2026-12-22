@@ -13,8 +13,17 @@ function showEngine() {
   showAuth();
 }
 
+// Apple 번역은 말투를 지원하지 않아 기본으로 두고 잠근다.
+function showTone() {
+  const apple = $("engine").value === "apple";
+  if (apple) $("tone").value = "default";
+  $("tone").disabled = apple;
+  $("toneHint").textContent = t(apple ? "toneApple" : "toneHint");
+}
+
 // ChatGPT 만 구독 로그인을 고를 수 있다.
 function showAuth() {
+  showTone();
   const ai = $("engine").value === "ai";
   const gpt = $("provider").value === "chatgpt";
   const plan = gpt && $("chatgptAuth").value === "subscription";
@@ -52,7 +61,7 @@ function showProvider() {
   disarmDelete();
   const company = { claude: "Anthropic", gemini: "Google", chatgpt: "OpenAI" }[provider];
   const keyOnly = provider === "chatgpt" ? "" : ` · ${t("keyOnly")}`;
-  $("sendNote").textContent = `${saved ? "" : `! ${t("keyNeeded")} · `}${t("sendNote").replace("{company}", company)}${keyOnly}`;
+  $("sendNote").textContent = `${saved ? "" : `! ${t("keyNeeded")} · `}${t(mac ? "sendNote" : "sendNoteWin").replace("{company}", company)}${keyOnly}`;
   showAuth();
 }
 
@@ -80,10 +89,7 @@ $("welcomeDone").addEventListener("click", () => { $("welcome").hidden = true; s
 
 function translatePage(code) {
   applyLanguage(code);
-  for (const button of document.querySelectorAll("[data-i18n-label]")) {
-    button.setAttribute("aria-label", t(button.dataset.i18nLabel));
-    button.title = t(button.dataset.i18nLabel);
-  }
+  $("settingsGuide").replaceChildren(...guideNodes(mac));
   for (const [value, name, saved] of [["claude", "Claude", view.hasClaudeKey], ["gemini", "Gemini", view.hasGeminiKey], ["chatgpt", "ChatGPT", view.hasOpenaiKey]]) {
     $("provider").querySelector(`[value="${value}"]`).textContent = saved ? `${name} (${t("keyMark")})` : name;
   }
@@ -108,7 +114,7 @@ async function load() {
   view = await invoke("get_settings");
   const s = view.settings;
   models = { claude: s.claudeModel, gemini: s.geminiModel, chatgpt: s.openaiModel };
-  for (const id of ["language", "theme", "resultOpacity", "uiLanguage", "engine", "provider", "chatgptAuth", "sendLanguage", "textShortcut", "imageShortcut", "copyShortcut", "pageShortcut"]) $(id).value = s[id];
+  for (const id of ["language", "theme", "resultOpacity", "uiLanguage", "engine", "provider", "chatgptAuth", "sendLanguage", "tone", "textShortcut", "imageShortcut", "copyShortcut", "pageShortcut"]) $(id).value = s[id];
   $("autostart").checked = view.autostart;
   $("engine").querySelector('[value="apple"]').disabled = !view.appleAvailable;
   applyTheme(s.theme);
@@ -137,6 +143,7 @@ function save(apiKey = "") {
     openaiModel: models.chatgpt,
     chatgptAuth: $("chatgptAuth").value,
     sendLanguage: $("sendLanguage").value,
+    tone: $("tone").value,
     textShortcut: $("textShortcut").value,
     imageShortcut: $("imageShortcut").value,
     copyShortcut: $("copyShortcut").value,
@@ -165,7 +172,7 @@ function commitKey() {
 }
 
 $("form").addEventListener("submit", (e) => e.preventDefault());
-for (const id of ["language", "theme", "resultOpacity", "autostart"]) $(id).addEventListener("change", () => save());
+for (const id of ["language", "sendLanguage", "tone", "theme", "resultOpacity", "autostart"]) $(id).addEventListener("change", () => save());
 $("uiLanguage").addEventListener("change", (e) => { translatePage(e.target.value); showTitle(); save(); });
 $("theme").addEventListener("change", (e) => applyTheme(e.target.value));
 $("resultOpacity").addEventListener("input", showOpacity);

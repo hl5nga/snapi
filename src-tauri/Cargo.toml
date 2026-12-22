@@ -36,7 +36,7 @@ objc2-app-kit = "0.3"
 [target."cfg(windows)".dependencies]
 arboard = "3.7.0"
 keyring = { version = "3", features = ["windows-native"] }
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Globalization", "Win32_System_DataExchange", "Win32_System_SystemInformation", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Globalization", "Win32_System_DataExchange", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 xcap = "0.10.2"
 
 # macOS 27 + Rust 1.96: strip 된 proc-macro 라이브러리를 못 읽어 릴리스 빌드가 실패한다 (E0463).

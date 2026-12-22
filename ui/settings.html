@@ -89,6 +89,15 @@
           <option value="ai" data-i18n="engineAi">AI 모델</option>
         </select>
       </div>
+      <div class="row">
+        <div><label for="tone" data-i18n="defaultTone">기본 말투</label><small id="toneHint" data-i18n="toneHint"></small></div>
+        <select id="tone">
+          <option value="default" data-i18n="toneNone">기본</option>
+          <option value="polite" data-i18n="tonePolite">정중하게</option>
+          <option value="casual" data-i18n="toneCasual">친근하게</option>
+          <option value="friend" data-i18n="toneFriend">친구에게 (반말)</option>
+        </select>
+      </div>
       <div class="row apple">
         <div><span id="packLabel"></span><small data-i18n="appleNote"></small></div>
         <div class="status"><span id="packStatus"></span><button type="button" id="packOpen" data-i18n="open">열기…</button></div>
@@ -158,6 +167,12 @@
           <button type="button" class="reset" data-for="pageShortcut" data-i18n-label="reset">↺</button>
         </div>
       </div>
+    </div>
+    <div class="group" id="resultKeys">
+      <details class="group-body">
+        <summary data-i18n="keyGuide">단축키 안내</summary>
+        <div class="guide" id="settingsGuide"></div>
+      </details>
     </div>
       </section>
       <section class="pane" id="pane-permissions" role="tabpanel" aria-labelledby="tab-permissions" hidden>

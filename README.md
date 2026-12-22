@@ -6,12 +6,16 @@
 
 번역 엔진은 두 가지다.
 - **Apple 내장** (macOS 26 이상의 기본값): API 키 없이 기기에서 처리한다. 언어팩은 시스템 설정 > 일반 > 언어 및 지역 > 번역 언어에서 내려받는다.
-- **AI 모델** (Claude, Gemini, ChatGPT): API 키가 필요하고 (ChatGPT 는 구독 로그인도 가능), 선택한 텍스트와 이미지가 해당 회사로 전송된다. macOS 13~25 에서는 이 방식만 쓸 수 있다.
+- **AI 모델** (Claude, Gemini, ChatGPT): API 키가 필요하고 (ChatGPT 는 구독 로그인도 가능), 선택한 글과 화면에서 읽은 글자가 해당 회사로 전송된다. macOS 에서 화면 이미지는 "이미지로 다시"를 누를 때만 보낸다(Windows 는 항상 이미지를 보낸다). macOS 13~25 에서는 이 방식만 쓸 수 있다.
 
 ## 준비
 - Xcode Command Line Tools: `xcode-select --install`
 - Rust (stable): https://rustup.rs
 - Node.js 20 이상
+
+## 결과 창 단축키
+
+버튼에 단축키가 함께 표시되고 `⌘/` 로 창 안에서 전체 안내를 볼 수 있습니다. 목록은 [docs/GUIDE.md](docs/GUIDE.md) 를 보세요.
 
 ## 담기, 파일 저장, QR·바코드
 

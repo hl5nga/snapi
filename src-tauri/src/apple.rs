@@ -55,6 +55,45 @@ pub fn translate(_: Input, language: &str) -> Result<Translation, Failure> {
     .into())
 }
 
+/// 첫 글자 인식이 오래 걸리지 않게 뒤에서 미리 준비한다.
+pub fn warm_up() {
+    #[cfg(target_os = "macos")]
+    {
+        extern "C" {
+            fn st_apple_warm_up();
+        }
+        std::thread::spawn(|| unsafe { st_apple_warm_up() });
+    }
+}
+
+/// 이미지의 글자를 기기 안에서 읽는다.
+#[cfg(target_os = "macos")]
+pub fn recognize(png: &[u8]) -> Result<String, String> {
+    use std::ffi::{c_char, CStr, CString};
+
+    extern "C" {
+        fn st_apple_recognize(data: *const u8, length: isize, ui: *const c_char) -> *mut c_char;
+        fn st_apple_free(pointer: *mut c_char);
+    }
+
+    let ui = CString::new(i18n::current().code()).map_err(|e| e.to_string())?;
+    let reply = unsafe {
+        let pointer = st_apple_recognize(png.as_ptr(), png.len() as isize, ui.as_ptr());
+        if pointer.is_null() {
+            return Err("Vision".into());
+        }
+        let reply = CStr::from_ptr(pointer).to_string_lossy().into_owned();
+        st_apple_free(pointer);
+        reply
+    };
+    parse_reply(&reply).map(|t| t.original).map_err(|e| e.message)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn recognize(_: &[u8]) -> Result<String, String> {
+    Err("macOS only".into())
+}
+
 /// 화면 영역의 글과 표를 읽는다. 기기 안에서 처리한다.
 #[cfg(target_os = "macos")]
 pub fn extract(png: &[u8]) -> Result<Vec<crate::clip::Block>, String> {
@@ -187,6 +226,7 @@ fn parse_reply(json: &str) -> Result<Translation, Failure> {
         return Err(Failure {
             message: error.into(),
             fix: serde_json::from_value(value["fix"].clone()).ok(),
+            engine: None,
         });
     }
     let field = |name: &str| value[name].as_str().unwrap_or_default().trim().to_string();
@@ -226,6 +266,29 @@ mod tests {
 
 #[cfg(all(test, target_os = "macos"))]
 mod code_tests {
+    /// SNAPI_OCR_PNG=파일 cargo test text_from_file -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn text_from_file() {
+        let png = std::fs::read(std::env::var("SNAPI_OCR_PNG").unwrap()).unwrap();
+        let start = std::time::Instant::now();
+        println!("{:?} {:?}", super::recognize(&png), start.elapsed());
+    }
+
+    /// 준비할 때 그린 글자가 실제로 읽히는지: cargo test warm_up -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn warm_up_makes_reading_fast() {
+        extern "C" {
+            fn st_apple_warm_up();
+        }
+        for _ in 0..2 {
+            let start = std::time::Instant::now();
+            unsafe { st_apple_warm_up() };
+            println!("warm up {:?}", start.elapsed());
+        }
+    }
+
     /// SNAPI_CODES_PNG=파일 cargo test codes_from_file -- --ignored --nocapture
     #[test]
     #[ignore]
