@@ -1,0 +1,48 @@
+# SnapTranslate
+
+<img src="src-tauri/icons/icon.png" width="128" alt="SnapTranslate 로고">
+
+선택한 텍스트나 화면 영역을 번역하는 macOS 메뉴 막대 앱. 화면 언어는 한국어, 영어, 베트남어.
+
+번역 엔진은 두 가지다.
+- **Apple 내장** (macOS 26 이상의 기본값): API 키 없이 기기에서 처리한다. 언어팩은 시스템 설정 > 일반 > 언어 및 지역 > 번역 언어에서 내려받는다.
+- **AI 모델** (Claude, Gemini): API 키가 필요하고, 선택한 텍스트와 이미지가 해당 회사로 전송된다. macOS 13~25 에서는 이 방식만 쓸 수 있다.
+
+## 준비
+- Xcode Command Line Tools: `xcode-select --install`
+- Rust (stable): https://rustup.rs
+- Node.js 20 이상
+
+## 빌드와 설치
+```bash
+npm install
+npm run build
+cp -R src-tauri/target/release/bundle/macos/SnapTranslate.app /Applications/
+open /Applications/SnapTranslate.app
+```
+
+## 권한
+처음 실행하면 설정 창이 안내한다. 시스템 설정 > 개인정보 보호 및 보안에서 허용한다.
+
+| 권한 | 쓰는 곳 |
+|---|---|
+| 기기 제어 및 데이터 접근 (이전 macOS: 손쉬운 사용) | 선택한 텍스트 읽기 |
+| 화면 및 시스템 오디오 녹음 (이전 macOS: 화면 기록) | 화면 영역 번역. 허용한 뒤 앱을 다시 실행한다 |
+
+`src-tauri/tauri.conf.json` 의 `signingIdentity` 는 개발용 인증서 지문이다. 다른 Mac 에서는 `security find-identity -p codesigning` 으로 확인한 지문이나 `"-"` 로 바꾼다. 배포(공증) 서명은 아직 없다.
+
+## 사용
+| 단축키 | 동작 |
+|---|---|
+| ⌥⇧T | 드래그해 둔 텍스트 번역 |
+| ⌥⇧I | 영역을 지정해 번역 (Esc 로 취소) |
+| ⌥⇧M | 영역의 글자를 클립보드에 복사. 표는 칸을 나눠 복사 (기기에서 처리) |
+| ⌘C, Return | 결과 창에서 번역 복사 |
+| Esc, ⌘W | 결과 창 닫기 |
+
+- 글자 복사로 담은 표는 Excel, Google Sheets 에 붙여 넣으면 셀로 나뉜다 (표 인식은 macOS 26 이상).
+- 메뉴 막대 메뉴에서도 번역을 실행하고 번역 언어를 바꿀 수 있다.
+- 결과 창에서 번역 언어를 고르면 같은 내용을 다시 번역한다.
+- 설정은 일반(화면 언어, 테마, 결과 창 불투명도, 로그인 시 열기), 번역, 단축키, 권한으로 나뉘며 바꾸는 즉시 적용된다.
+- 선택한 글을 바로 읽지 못하는 앱에서는 ⌘C 로 읽은 뒤 클립보드를 되돌린다.
+- API 키는 키체인에만 저장하며 설정에서 삭제할 수 있다.

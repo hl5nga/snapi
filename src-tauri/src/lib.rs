@@ -1,0 +1,827 @@
+mod apple;
+mod capture;
+mod clip;
+mod i18n;
+mod selection;
+mod settings;
+mod translator;
+
+use i18n::tr;
+use settings::{keychain, Engine, Provider, Settings, Theme};
+use std::{
+    path::PathBuf,
+    str::FromStr,
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Mutex,
+    },
+};
+use tauri::{
+    menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
+    tray::TrayIconBuilder,
+    AppHandle, Emitter, Manager, PhysicalPosition, State, WindowEvent,
+};
+use tauri_plugin_autostart::ManagerExt as _;
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+use translator::{Config, Failure, Fix, Input, Translation};
+
+/// 결과 창에 보여줄 상태
+#[derive(Clone, Default, serde::Serialize)]
+#[serde(tag = "kind", content = "value", rename_all = "lowercase")]
+enum Panel {
+    #[default]
+    Loading,
+    Success(Translation),
+    Failure(Failure),
+    /// 글자 복사 결과. preview 가 비어 있으면 읽는 중.
+    Note { summary: String, preview: String },
+}
+
+/// "다시 시도"가 할 일
+#[derive(Clone)]
+enum Retry {
+    Start(Action),      // 선택·캡처부터
+    Translate(Input, Option<String>), // 읽어 둔 내용을 다시 번역 (메모리에만 보관), 결과 창에서 고른 언어
+}
+
+const TRAY: &str = "tray";
+
+struct AppState {
+    path: PathBuf,
+    settings: Mutex<Settings>,
+    panel: Mutex<Panel>,
+    retry: Mutex<Option<Retry>>,
+    busy: AtomicBool,
+    request: AtomicU64, // 새 요청이 오면 이전 결과는 버린다
+    notice: Mutex<Option<Notice>>,
+}
+
+#[derive(Clone, Copy)]
+enum Action {
+    Text,
+    Image,
+    Copy, // 화면 영역의 글자를 클립보드로
+}
+
+/// 번역 언어 목록. 앞은 설정 값, 뒤는 그 언어로 쓴 이름.
+const LANGUAGES: [(&str, &str); 5] = [
+    ("Korean", "한국어"),
+    ("English", "English"),
+    ("Vietnamese", "Tiếng Việt"),
+    ("Japanese", "日本語"),
+    ("Simplified Chinese", "中文(简体)"),
+];
+
+fn language_name(language: &str) -> &str {
+    match language {
+        "Korean" => tr("한국어", "Korean", "Tiếng Hàn"),
+        "English" => tr("영어", "English", "Tiếng Anh"),
+        "Vietnamese" => tr("베트남어", "Vietnamese", "Tiếng Việt"),
+        "Japanese" => tr("일본어", "Japanese", "Tiếng Nhật"),
+        "Simplified Chinese" => tr("중국어(간체)", "Chinese (Simplified)", "Tiếng Trung (giản thể)"),
+        other => other,
+    }
+}
+
+/// 결과 창 제목: "영어 → 한국어"
+fn panel_title(panel: &Panel, language: &str) -> String {
+    match panel {
+        Panel::Success(t) => match &t.source {
+            Some(source) => format!("{source} → {}", language_name(&t.target)),
+            None => format!("→ {}", language_name(&t.target)),
+        },
+        Panel::Loading => format!("→ {}", language_name(language)),
+        Panel::Failure(_) => tr("번역", "Translation", "Bản dịch").into(),
+        Panel::Note { .. } => tr("글자 복사", "Copy Text", "Sao chép chữ").into(),
+    }
+}
+
+fn show_panel(app: &AppHandle, panel: Panel) {
+    // 복사 알림은 붙여 넣을 앱에서 초점을 뺏지 않는다.
+    let quiet = matches!(panel, Panel::Note { .. });
+    *app.state::<AppState>().panel.lock().unwrap() = panel.clone();
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let language = app.state::<AppState>().settings.lock().unwrap().language.clone();
+    let _ = window.set_title(&panel_title(&panel, &language));
+    let _ = app.emit_to("main", "panel", panel);
+    if !window.is_visible().unwrap_or(false) {
+        place_near_mouse(app, &window);
+        #[cfg(target_os = "macos")]
+        let _ = app.show(); // "다시 시도"에서 숨긴 앱을 되돌린다
+        let _ = window.show();
+    }
+    if !quiet {
+        let _ = window.set_focus();
+    }
+}
+
+/// 마우스 근처에 띄우되 화면 밖으로 나가지 않게 한다.
+fn place_near_mouse(app: &AppHandle, window: &tauri::WebviewWindow) {
+    let Ok(mouse) = app.cursor_position() else {
+        return;
+    };
+    let Ok(size) = window.outer_size() else {
+        return;
+    };
+    let Ok(Some(monitor)) = app.monitor_from_point(mouse.x, mouse.y) else {
+        return;
+    };
+    let (origin, area) = (monitor.position(), monitor.size());
+    let max_x = origin.x as f64 + area.width as f64 - size.width as f64;
+    let max_y = origin.y as f64 + area.height as f64 - size.height as f64;
+    let x = (mouse.x + 12.0).min(max_x).max(origin.x as f64);
+    let y = (mouse.y + 12.0).min(max_y).max(origin.y as f64);
+    let _ = window.set_position(PhysicalPosition::new(x, y));
+}
+
+fn show_settings(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("settings") {
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+fn show_failure(app: &AppHandle, message: &str, fix: Option<Fix>) {
+    show_panel(app, Panel::Failure(Failure { message: message.into(), fix }));
+}
+
+/// 설정 창을 열 때 보여줄 화면과 이유
+#[derive(Clone, serde::Serialize)]
+struct Notice {
+    pane: &'static str,
+    message: String,
+}
+
+fn show_settings_for(app: &AppHandle, pane: &'static str, message: String) {
+    *app.state::<AppState>().notice.lock().unwrap() = Some(Notice { pane, message });
+    show_settings(app);
+    let _ = app.emit_to("settings", "notice", ());
+}
+
+fn missing_key_notice(app: &AppHandle) {
+    let message = tr(
+        "API 키를 입력하세요. 번역 엔진이 AI 모델로 되어 있습니다.",
+        "Enter an API key. The translation engine is set to AI model.",
+        "Hãy nhập khóa API. Công cụ dịch đang là Mô hình AI.",
+    );
+    show_settings_for(app, "translate", message.into());
+}
+
+#[tauri::command]
+fn take_notice(state: State<AppState>) -> Option<Notice> {
+    state.notice.lock().unwrap().take()
+}
+
+/// 번역에 쓸 API 키. AI 방식인데 키가 없으면 설정 창을 열고 None.
+fn api_key_or_settings(app: &AppHandle, settings: &Settings) -> Option<String> {
+    if settings.engine == Engine::Apple {
+        return Some(String::new());
+    }
+    let key = keychain::read(settings.provider);
+    if key.is_empty() {
+        missing_key_notice(app);
+        return None;
+    }
+    Some(key)
+}
+
+fn start(app: &AppHandle, action: Action) {
+    let state = app.state::<AppState>();
+    let settings = state.settings.lock().unwrap().clone();
+    // 글자 복사는 기기에서만 처리해 API 키가 필요 없다.
+    let api_key = if matches!(action, Action::Copy) {
+        String::new()
+    } else {
+        match api_key_or_settings(app, &settings) {
+            Some(key) => key,
+            None => return,
+        }
+    };
+    *state.retry.lock().unwrap() = Some(Retry::Start(action));
+    match action {
+        Action::Text if !selection::ensure_permission() => {
+            return show_failure(app, tr(
+                "선택한 텍스트를 읽을 수 없습니다.\n개인정보 보호 및 보안 > 기기 제어 및 데이터 접근(이전 macOS: 손쉬운 사용)에서 SnapTranslate를 허용하세요.",
+                "Can’t read the selected text.\nAllow SnapTranslate in Privacy & Security > Device Control and Data Access (Accessibility on older macOS).",
+                "Không đọc được văn bản đã chọn.\nHãy cho phép SnapTranslate trong Quyền riêng tư & Bảo mật > Điều khiển thiết bị và truy cập dữ liệu (macOS cũ: Trợ năng).",
+            ), Some(Fix::Accessibility));
+        }
+        Action::Image | Action::Copy if !capture::ensure_permission() => {
+            return show_failure(app, tr(
+                "화면을 캡처할 수 없습니다.\n개인정보 보호 및 보안 > 화면 및 시스템 오디오 녹음에서 SnapTranslate를 허용한 뒤 앱을 다시 실행하세요.",
+                "Can’t capture the screen.\nAllow SnapTranslate in Privacy & Security > Screen & System Audio Recording, then restart the app.",
+                "Không chụp được màn hình.\nHãy cho phép SnapTranslate trong Quyền riêng tư & Bảo mật > Bản ghi âm thanh hệ thống & màn hình rồi mở lại ứng dụng.",
+            ), Some(Fix::Screen));
+        }
+        _ => {}
+    }
+    if state.busy.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let id = state.request.fetch_add(1, Ordering::SeqCst) + 1;
+    if matches!(action, Action::Image | Action::Copy) {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.hide(); // 결과 창이 캡처를 가리지 않게
+        }
+    }
+
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let input = tauri::async_runtime::spawn_blocking(move || match action {
+            Action::Text => selection::read().map(Input::Text),
+            Action::Image | Action::Copy => capture::select_region().map(Input::Image),
+        })
+        .await
+        .ok()
+        .flatten();
+        let state = app.state::<AppState>();
+        state.busy.store(false, Ordering::SeqCst);
+
+        let Some(input) = input else {
+            if matches!(action, Action::Text) {
+                show_failure(&app, tr(
+                    "선택한 텍스트가 없습니다.\n텍스트를 선택한 뒤 다시 시도하세요. 이미지 속 글자는 ‘화면 영역 번역’을 사용하세요.",
+                    "No text is selected.\nSelect text and try again. For text in images, use Translate Screen Area.",
+                    "Chưa chọn văn bản.\nChọn văn bản rồi thử lại. Với chữ trong ảnh, hãy dùng “Dịch vùng màn hình”.",
+                ), Some(Fix::Capture));
+            }
+            return; // 영역 선택은 Esc 로 취소한 것
+        };
+
+        if let (Action::Copy, Input::Image(png)) = (action, &input) {
+            copy_and_show(app.clone(), png.clone(), id).await;
+            return;
+        }
+        *state.retry.lock().unwrap() = Some(Retry::Translate(input.clone(), None));
+        translate_and_show(app.clone(), input, settings, api_key, id).await;
+    });
+}
+
+/// 영역의 글과 표를 클립보드에 넣고 잠깐 알려준다.
+async fn copy_and_show(app: AppHandle, png: Vec<u8>, id: u64) {
+    show_panel(
+        &app,
+        Panel::Note {
+            summary: tr("글자를 읽는 중…", "Reading text…", "Đang đọc chữ…").into(),
+            preview: String::new(),
+        },
+    );
+    let result = tauri::async_runtime::spawn_blocking(move || apple::extract(&png))
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()));
+    if app.state::<AppState>().request.load(Ordering::SeqCst) != id {
+        return;
+    }
+    let blocks = match result {
+        Ok(blocks) => clip::tidy(blocks),
+        Err(message) => return show_failure(&app, &message, None),
+    };
+    // 클립보드는 메인 스레드에서 쓴다.
+    let target = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if !clip::write(&blocks) {
+            return show_failure(&target, tr(
+                "클립보드에 복사하지 못했습니다.",
+                "Could not copy to the clipboard.",
+                "Không sao chép được vào bộ nhớ tạm.",
+            ), None);
+        }
+        let summary = match clip::table_size(&blocks) {
+            Some((rows, columns)) => match i18n::current().code() {
+                "ko" => format!("✓ 표를 복사했습니다 ({rows}행 × {columns}열)"),
+                "vi" => format!("✓ Đã sao chép bảng ({rows} hàng × {columns} cột)"),
+                _ => format!("✓ Table copied ({rows} rows × {columns} columns)"),
+            },
+            None => tr("✓ 글자를 복사했습니다", "✓ Text copied", "✓ Đã sao chép chữ").into(),
+        };
+        show_panel(&target, Panel::Note { summary, preview: clip::plain(&blocks) });
+        hide_later(target.clone(), id);
+    });
+}
+
+/// 사용자가 창을 누르지 않았으면 잠시 뒤 닫는다.
+fn hide_later(app: AppHandle, id: u64) {
+    tauri::async_runtime::spawn(async move {
+        let _ = tauri::async_runtime::spawn_blocking(|| std::thread::sleep(std::time::Duration::from_secs(4))).await;
+        if app.state::<AppState>().request.load(Ordering::SeqCst) != id {
+            return;
+        }
+        if let Some(window) = app.get_webview_window("main") {
+            if !window.is_focused().unwrap_or(false) {
+                let _ = window.hide();
+            }
+        }
+    });
+}
+
+async fn translate_and_show(
+    app: AppHandle,
+    input: Input,
+    settings: Settings,
+    api_key: String,
+    id: u64,
+) {
+    show_panel(&app, Panel::Loading);
+    let target = settings.language.clone();
+    let engine = match (settings.engine, settings.provider) {
+        (Engine::Apple, _) => "apple",
+        (Engine::Ai, Provider::Claude) => "claude",
+        (Engine::Ai, Provider::Gemini) => "gemini",
+    };
+    let result = match settings.engine {
+        Engine::Apple => {
+            let language = settings.language.clone();
+            tauri::async_runtime::spawn_blocking(move || apple::translate(input, &language))
+                .await
+                .unwrap_or_else(|e| Err(e.to_string().into()))
+        }
+        Engine::Ai => {
+            let config = Config {
+                provider: settings.provider,
+                model: settings.model().trim().to_string(),
+                api_key,
+                language: settings.language.clone(),
+            };
+            translator::translate(input, config).await
+        }
+    };
+
+    // 그사이 새 요청이 있었거나 창을 닫았으면 버린다.
+    let visible = app
+        .get_webview_window("main")
+        .is_some_and(|w| w.is_visible().unwrap_or(false));
+    if app.state::<AppState>().request.load(Ordering::SeqCst) == id && visible {
+        show_panel(
+            &app,
+            match result {
+                Ok(t) => Panel::Success(Translation {
+                    target,
+                    engine: engine.into(),
+                    ..t
+                }),
+                Err(e) => Panel::Failure(e),
+            },
+        );
+    }
+}
+
+#[tauri::command]
+fn retry(app: AppHandle, state: State<AppState>, language: Option<String>) {
+    let retry = state.retry.lock().unwrap().clone(); // 아래에서 다시 잠그므로 먼저 푼다
+    let Some(retry) = retry else {
+        return;
+    };
+    match retry {
+        Retry::Translate(input, chosen) => {
+            let mut settings = state.settings.lock().unwrap().clone();
+            let chosen = language
+                .filter(|l| LANGUAGES.iter().any(|(v, _)| v == l))
+                .or(chosen);
+            if let Some(language) = &chosen {
+                settings.language = language.clone(); // 저장하지 않는다
+            }
+            *state.retry.lock().unwrap() = Some(Retry::Translate(input.clone(), chosen));
+            let Some(api_key) = api_key_or_settings(&app, &settings) else {
+                return;
+            };
+            let id = state.request.fetch_add(1, Ordering::SeqCst) + 1;
+            tauri::async_runtime::spawn(translate_and_show(app.clone(), input, settings, api_key, id));
+        }
+        Retry::Start(action) => {
+            // 글을 선택했던 앱으로 초점을 돌려준 뒤 처음부터 다시 한다.
+            #[cfg(target_os = "macos")]
+            let _ = app.hide();
+            tauri::async_runtime::spawn(async move {
+                let _ = tauri::async_runtime::spawn_blocking(|| {
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                })
+                .await;
+                let target = app.clone();
+                let _ = app.run_on_main_thread(move || start(&target, action));
+            });
+        }
+    }
+}
+
+/// 열 수 있는 곳은 정해진 시스템 설정 화면뿐이다.
+#[tauri::command]
+fn open_system_settings(app: AppHandle, pane: Fix) {
+    // 요청한 적이 있어야 권한 목록에 앱이 나타난다.
+    match pane {
+        Fix::Accessibility => _ = selection::ensure_permission(),
+        Fix::Screen => _ = capture::ensure_permission(),
+        Fix::Settings => return show_settings(&app),
+        _ => {}
+    }
+    let url = match pane {
+        Fix::Accessibility => {
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+        }
+        Fix::Screen => "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+        Fix::Language => "x-apple.systempreferences:com.apple.Localization-Settings.extension",
+        Fix::Capture | Fix::Settings => return, // 시스템 설정 화면이 없는 동작
+    };
+    let _ = std::process::Command::new("/usr/bin/open").arg(url).status();
+}
+
+#[tauri::command]
+fn restart_app(app: AppHandle) {
+    app.restart();
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Status {
+    accessibility: bool,
+    screen: bool,
+    pack: &'static str,
+    pack_source: &'static str,
+}
+
+/// 언어팩 확인은 메인 스레드를 막으면 안 되어 async 로 둔다.
+#[tauri::command]
+async fn get_status(language: String) -> Result<Status, String> {
+    let (pack_source, pack) =
+        tauri::async_runtime::spawn_blocking(move || apple::pack_status(&language))
+            .await
+            .map_err(|e| e.to_string())?;
+    Ok(Status {
+        accessibility: selection::has_permission(),
+        screen: capture::has_permission(),
+        pack,
+        pack_source,
+    })
+}
+
+/// 결과 창 높이를 내용에 맞춘다.
+#[tauri::command]
+fn fit_height(app: AppHandle, height: f64) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.set_size(tauri::LogicalSize::new(420.0, height.clamp(180.0, 480.0)));
+        keep_on_screen(&window);
+    }
+}
+
+/// Dock 과 메뉴 막대를 뺀 영역 안으로 창을 옮긴다.
+fn keep_on_screen(window: &tauri::WebviewWindow) {
+    let (Ok(Some(monitor)), Ok(position), Ok(size)) =
+        (window.current_monitor(), window.outer_position(), window.outer_size())
+    else {
+        return;
+    };
+    let area = monitor.work_area();
+    let max_x = area.position.x + area.size.width as i32 - size.width as i32;
+    let max_y = area.position.y + area.size.height as i32 - size.height as i32;
+    let x = position.x.min(max_x).max(area.position.x);
+    let y = position.y.min(max_y).max(area.position.y);
+    if (x, y) != (position.x, position.y) {
+        let _ = window.set_position(PhysicalPosition::new(x, y));
+    }
+}
+
+#[tauri::command]
+fn capture_area(app: AppHandle) {
+    start(&app, Action::Image);
+}
+
+#[tauri::command]
+fn delete_api_key(provider: Provider) -> Result<(), String> {
+    keychain::delete(provider)
+}
+
+/// 단축키를 녹화하는 동안에는 전역 단축키를 끈다.
+#[tauri::command]
+fn pause_shortcuts(app: AppHandle) {
+    let _ = app.global_shortcut().unregister_all();
+}
+
+#[tauri::command]
+fn resume_shortcuts(app: AppHandle, state: State<AppState>) {
+    let settings = state.settings.lock().unwrap().clone();
+    let _ = register_shortcuts(&app, &settings);
+}
+
+/// 두 단축키를 새로 등록한다. 실패하면 아무것도 바꾸지 않았다고 볼 수 있게 호출자가 이전 값을 다시 등록한다.
+fn register_shortcuts(app: &AppHandle, settings: &Settings) -> Result<(), String> {
+    let parse = |s: &str| Shortcut::from_str(s).map_err(|_| {
+        let label = tr("잘못된 단축키", "Invalid shortcut", "Phím tắt không hợp lệ");
+        format!("{label}: {s}")
+    });
+    let text = parse(&settings.text_shortcut)?;
+    let image = parse(&settings.image_shortcut)?;
+    let copy = parse(&settings.copy_shortcut)?;
+    if text == image || text == copy || image == copy {
+        return Err(tr(
+            "같은 단축키가 있습니다.",
+            "Two shortcuts are the same.",
+            "Hai phím tắt trùng nhau.",
+        )
+        .into());
+    }
+    let manager = app.global_shortcut();
+    manager.unregister_all().map_err(|e| e.to_string())?;
+    for (shortcut, action) in [(text, Action::Text), (image, Action::Image), (copy, Action::Copy)] {
+        manager
+            .on_shortcut(shortcut, move |app, _, event| {
+                if event.state == ShortcutState::Pressed {
+                    start(app, action);
+                }
+            })
+            .map_err(|e| {
+                let label = tr("단축키 등록 실패", "Could not register shortcut", "Không đăng ký được phím tắt");
+                format!("{label}: {e}")
+            })?;
+    }
+    Ok(())
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SettingsView {
+    settings: Settings,
+    has_claude_key: bool,
+    has_gemini_key: bool,
+    autostart: bool,
+    apple_available: bool,
+    first_run: bool,
+}
+
+#[tauri::command]
+fn get_panel(state: State<AppState>) -> Panel {
+    state.panel.lock().unwrap().clone()
+}
+
+/// 저장된 API 키 자체는 화면(webview)으로 보내지 않는다.
+#[tauri::command]
+fn get_settings(app: AppHandle, state: State<AppState>) -> SettingsView {
+    SettingsView {
+        settings: state.settings.lock().unwrap().clone(),
+        has_claude_key: !keychain::read(Provider::Claude).is_empty(),
+        has_gemini_key: !keychain::read(Provider::Gemini).is_empty(),
+        autostart: app.autolaunch().is_enabled().unwrap_or(false),
+        apple_available: apple::available(),
+        first_run: !state.path.exists(), // 한 번이라도 저장하면 안내를 다시 띄우지 않는다
+    }
+}
+
+#[tauri::command]
+fn save_settings(
+    app: AppHandle,
+    state: State<AppState>,
+    settings: Settings,
+    api_key: String,
+    autostart: bool,
+) -> Result<(), String> {
+    let previous = state.settings.lock().unwrap().clone();
+    if let Err(e) = register_shortcuts(&app, &settings) {
+        let _ = register_shortcuts(&app, &previous);
+        return Err(e);
+    }
+    settings.save(&state.path)?;
+    if !api_key.trim().is_empty() {
+        keychain::save(settings.provider, api_key.trim())?;
+    }
+    *state.settings.lock().unwrap() = settings.clone();
+    apply_appearance(&app, &settings).map_err(|e| e.to_string())?;
+
+    let launcher = app.autolaunch();
+    if autostart != launcher.is_enabled().unwrap_or(false) {
+        let result = if autostart {
+            launcher.enable()
+        } else {
+            launcher.disable()
+        };
+        result.map_err(|e| {
+            let label = tr("자동 실행 설정 실패", "Could not change open at login", "Không đổi được tùy chọn mở khi đăng nhập");
+            format!("{label}: {e}")
+        })?;
+    }
+    Ok(())
+}
+
+/// 설정의 단축키를 메뉴에 함께 보여준다. 표시할 수 없는 조합이면 생략한다.
+fn shortcut_item(
+    app: &AppHandle,
+    id: &str,
+    label: &str,
+    shortcut: &str,
+) -> tauri::Result<MenuItem<tauri::Wry>> {
+    MenuItem::with_id(app, id, label, true, Some(shortcut))
+        .or_else(|_| MenuItem::with_id(app, id, label, true, None::<&str>))
+}
+
+fn tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let current = app.state::<AppState>().settings.lock().unwrap().clone();
+    let text = shortcut_item(
+        app,
+        "text",
+        tr("선택한 텍스트 번역", "Translate Selected Text", "Dịch văn bản đã chọn"),
+        &current.text_shortcut,
+    )?;
+    let capture = shortcut_item(
+        app,
+        "capture",
+        tr("화면 영역 번역", "Translate Screen Area", "Dịch vùng màn hình"),
+        &current.image_shortcut,
+    )?;
+    let copy = shortcut_item(
+        app,
+        "copy",
+        tr("화면 영역 글자 복사", "Copy Text from Screen Area", "Sao chép chữ từ vùng màn hình"),
+        &current.copy_shortcut,
+    )?;
+    let languages = Submenu::new(app, tr("번역 언어", "Translate To", "Dịch sang"), true)?;
+    for (value, name) in LANGUAGES {
+        languages.append(&CheckMenuItem::with_id(
+            app,
+            format!("lang:{value}"),
+            name,
+            true,
+            current.language == value,
+            None::<&str>,
+        )?)?;
+    }
+    let settings = shortcut_item(app, "settings", tr("설정…", "Settings…", "Cài đặt…"), "Super+Comma")?;
+    let quit = shortcut_item(
+        app,
+        "quit",
+        tr("SnapTranslate 종료", "Quit SnapTranslate", "Thoát SnapTranslate"),
+        "Super+KeyQ",
+    )?;
+    let first = PredefinedMenuItem::separator(app)?;
+    let second = PredefinedMenuItem::separator(app)?;
+    Menu::with_items(app, &[&text, &capture, &copy, &first, &languages, &second, &settings, &quit])
+}
+
+/// 메뉴에서 번역 언어를 고르면 저장하고 메뉴와 설정 창을 맞춘다.
+fn set_language(app: &AppHandle, language: &str) {
+    let state = app.state::<AppState>();
+    let settings = {
+        let mut settings = state.settings.lock().unwrap();
+        settings.language = language.to_string();
+        settings.clone()
+    };
+    let _ = settings.save(&state.path);
+    let _ = apply_appearance(app, &settings);
+    let _ = app.emit_to("settings", "settings-changed", ());
+}
+
+fn set_titles(app: &AppHandle) -> tauri::Result<()> {
+    for (label, title) in [
+        ("main", tr("번역", "Translation", "Bản dịch")),
+        ("settings", tr("SnapTranslate 설정", "SnapTranslate Settings", "Cài đặt SnapTranslate")),
+    ] {
+        if let Some(window) = app.get_webview_window(label) {
+            window.set_title(title)?;
+        }
+    }
+    Ok(())
+}
+
+/// 화면(webview)에 필요한 표시 설정
+#[derive(Clone, serde::Serialize)]
+struct Appearance {
+    language: &'static str,
+    theme: Theme,
+}
+
+/// 창 테두리(타이틀 바)를 테마에 맞추고 결과 창 불투명도를 적용한다.
+fn style_windows(app: &AppHandle, settings: &Settings) {
+    app.set_theme(match settings.theme {
+        Theme::System => None,
+        Theme::Light => Some(tauri::Theme::Light),
+        Theme::Dark | Theme::Purple => Some(tauri::Theme::Dark),
+    });
+
+    #[cfg(target_os = "macos")]
+    if let Some(window) = app.get_webview_window("main") {
+        let alpha = settings.result_alpha();
+        let target = window.clone();
+        // NSWindow 는 메인 스레드에서만 다룬다.
+        let _ = window.run_on_main_thread(move || {
+            if let Ok(pointer) = target.ns_window() {
+                let window = unsafe { &*pointer.cast::<objc2_app_kit::NSWindow>() };
+                window.setAlphaValue(alpha);
+            }
+        });
+    }
+}
+
+/// 메뉴 막대, 창 제목, 테마, 열려 있는 창의 문구를 바꾼다.
+fn apply_appearance(app: &AppHandle, settings: &Settings) -> tauri::Result<()> {
+    i18n::set(settings.ui_language);
+    if let Some(tray) = app.tray_by_id(TRAY) {
+        tray.set_menu(Some(tray_menu(app)?))?;
+    }
+    set_titles(app)?;
+    style_windows(app, settings);
+    app.emit(
+        "appearance",
+        Appearance {
+            language: settings.ui_language.code(),
+            theme: settings.theme,
+        },
+    )
+}
+
+#[tauri::command]
+fn get_appearance(state: State<AppState>) -> Appearance {
+    Appearance {
+        language: i18n::current().code(),
+        theme: state.settings.lock().unwrap().theme,
+    }
+}
+
+fn build_tray(app: &AppHandle) -> tauri::Result<()> {
+    TrayIconBuilder::with_id(TRAY)
+        .icon_templated(tauri::include_image!("icons/tray.png"))
+        .tooltip("SnapTranslate")
+        .menu(&tray_menu(app)?)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "text" => start(app, Action::Text),
+            "capture" => start(app, Action::Image),
+            "copy" => start(app, Action::Copy),
+            "settings" => show_settings(app),
+            "quit" => app.exit(0),
+            id => {
+                if let Some(language) = id.strip_prefix("lang:") {
+                    set_language(app, language);
+                }
+            }
+        })
+        .build(app)?;
+    Ok(())
+}
+
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            None,
+        ))
+        .invoke_handler(tauri::generate_handler![
+            get_panel,
+            get_appearance,
+            get_settings,
+            save_settings,
+            get_status,
+            retry,
+            open_system_settings,
+            restart_app,
+            pause_shortcuts,
+            resume_shortcuts,
+            fit_height,
+            capture_area,
+            delete_api_key,
+            take_notice
+        ])
+        .setup(|app| {
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory); // Dock 아이콘 없음
+
+            let path = app.path().app_config_dir()?.join("settings.json");
+            let first_run = !path.exists();
+            let settings = Settings::load(&path);
+            let handle = app.handle().clone();
+            let needs_key =
+                settings.engine == Engine::Ai && keychain::read(settings.provider).is_empty();
+            app.manage(AppState {
+                path,
+                settings: Mutex::new(settings.clone()),
+                panel: Mutex::new(Panel::default()),
+                retry: Mutex::new(None),
+                busy: AtomicBool::new(false),
+                request: AtomicU64::new(0),
+                notice: Mutex::new(None),
+            });
+            i18n::set(settings.ui_language);
+            build_tray(&handle)?;
+            set_titles(&handle)?;
+            style_windows(&handle, &settings);
+            if let Err(e) = register_shortcuts(&handle, &settings) {
+                show_settings_for(&handle, "shortcuts", e);
+            } else if needs_key && !first_run {
+                missing_key_notice(&handle);
+            } else if first_run {
+                show_settings(&handle);
+            }
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            // 창을 닫아도 앱은 메뉴 막대에 남는다.
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+                if window.label() == "settings" {
+                    // 녹화 중에 닫아도 단축키가 꺼진 채 남지 않게
+                    let app = window.app_handle();
+                    resume_shortcuts(app.clone(), app.state::<AppState>());
+                }
+            }
+        })
+        .run(tauri::generate_context!())
+        .expect("SnapTranslate 실행 실패");
+}

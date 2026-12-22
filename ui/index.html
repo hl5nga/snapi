@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body class="panel">
+  <div class="result">
+    <div class="text">
+      <div id="content" aria-live="polite">
+        <div id="spinner" aria-hidden="true" hidden></div>
+        <div id="translation"></div>
+        <div id="preview" hidden></div>
+        <small id="cancelHint" data-i18n="cancelHint" hidden></small>
+        <div id="truncated" data-i18n="truncated" hidden></div>
+        <button type="button" id="toggleOriginal" class="plain" aria-expanded="false" hidden></button>
+        <div id="original" hidden></div>
+      </div>
+    </div>
+    <div class="actions" id="actions" hidden>
+      <button id="restart" data-i18n="restart">앱 다시 실행</button>
+      <button id="retry" data-i18n="retry">다시 시도</button>
+      <button id="captureArea" class="primary" hidden></button>
+      <button id="openSettings" class="primary">시스템 설정 열기</button>
+    </div>
+    <div class="bar" id="bar" hidden>
+      <small id="engineName"></small>
+      <div class="status">
+        <select id="target">
+          <option value="Korean">한국어</option>
+          <option value="English">English</option>
+          <option value="Vietnamese">Tiếng Việt</option>
+          <option value="Japanese">日本語</option>
+          <option value="Simplified Chinese">中文(简体)</option>
+        </select>
+        <button id="copy" class="primary"></button>
+      </div>
+    </div>
+  </div>
+  <script src="i18n.js"></script>
+  <script src="main.js"></script>
+</body>
+</html>

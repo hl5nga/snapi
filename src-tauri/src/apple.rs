@@ -1,0 +1,199 @@
+//! Apple 내장 번역. 실제 구현은 swift/AppleTranslate.swift 에 있다.
+use crate::{
+    i18n::{self, tr},
+    translator::{Failure, Input, Translation},
+};
+
+#[cfg(target_os = "macos")]
+pub fn translate(input: Input, language: &str) -> Result<Translation, Failure> {
+    use std::ffi::{c_char, CStr, CString};
+
+    extern "C" {
+        fn st_apple_translate(
+            kind: i32,
+            data: *const u8,
+            length: isize,
+            target: *const c_char,
+            ui: *const c_char,
+        ) -> *mut c_char;
+        fn st_apple_free(pointer: *mut c_char);
+    }
+
+    let (kind, data) = match &input {
+        Input::Text(text) => (0, text.as_bytes()),
+        Input::Image(png) => (1, png.as_slice()),
+    };
+    let target = CString::new(language_code(language)?).map_err(|e| e.to_string())?;
+    let ui = CString::new(i18n::current().code()).map_err(|e| e.to_string())?;
+    let reply = unsafe {
+        let pointer = st_apple_translate(kind, data.as_ptr(), data.len() as isize, target.as_ptr(), ui.as_ptr());
+        if pointer.is_null() {
+            return Err(tr(
+                "Apple 번역 결과를 받지 못했습니다.",
+                "Apple Translation returned nothing.",
+                "Apple Translation không trả về kết quả.",
+            )
+            .to_string()
+            .into());
+        }
+        let reply = CStr::from_ptr(pointer).to_string_lossy().into_owned();
+        st_apple_free(pointer);
+        reply
+    };
+    parse_reply(&reply)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn translate(_: Input, language: &str) -> Result<Translation, Failure> {
+    language_code(language)?;
+    Err(tr(
+        "Apple 번역은 macOS 에서만 쓸 수 있습니다.",
+        "Apple Translation is only available on macOS.",
+        "Apple Translation chỉ dùng được trên macOS.",
+    )
+    .to_string()
+    .into())
+}
+
+/// 화면 영역의 글과 표를 읽는다. 기기 안에서 처리한다.
+#[cfg(target_os = "macos")]
+pub fn extract(png: &[u8]) -> Result<Vec<crate::clip::Block>, String> {
+    use std::ffi::{c_char, CStr, CString};
+
+    extern "C" {
+        fn st_apple_extract(data: *const u8, length: isize, ui: *const c_char) -> *mut c_char;
+        fn st_apple_free(pointer: *mut c_char);
+    }
+
+    let ui = CString::new(i18n::current().code()).map_err(|e| e.to_string())?;
+    let reply = unsafe {
+        let pointer = st_apple_extract(png.as_ptr(), png.len() as isize, ui.as_ptr());
+        if pointer.is_null() {
+            return Err("Vision".into());
+        }
+        let reply = CStr::from_ptr(pointer).to_string_lossy().into_owned();
+        st_apple_free(pointer);
+        reply
+    };
+    let value: serde_json::Value = serde_json::from_str(&reply).map_err(|e| e.to_string())?;
+    match value["error"].as_str() {
+        Some(error) => Err(error.into()),
+        None => serde_json::from_value(value["blocks"].clone()).map_err(|e| e.to_string()),
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn extract(_: &[u8]) -> Result<Vec<crate::clip::Block>, String> {
+    Err("macOS only".into())
+}
+
+/// Apple 번역을 쓸 수 있는 macOS 인지. 다른 OS 에서는 설정 기본값을 바꾸지 않도록 true.
+pub fn available() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        extern "C" {
+            fn st_apple_available() -> bool;
+        }
+        unsafe { st_apple_available() }
+    }
+    #[cfg(not(target_os = "macos"))]
+    true
+}
+
+/// 설정 화면에 보여줄 언어팩 상태. 원문은 알 수 없어 영어(번역 언어가 영어면 화면 언어)를 기준으로 한다.
+pub fn pack_status(language: &str) -> (&'static str, &'static str) {
+    let Ok(target) = language_code(language) else {
+        return ("en", "unsupported");
+    };
+    let source = match (target, i18n::current().code()) {
+        ("en", "en") => "ko",
+        ("en", ui) => ui,
+        _ => "en",
+    };
+    (source, raw_pack_status(source, target))
+}
+
+#[cfg(target_os = "macos")]
+fn raw_pack_status(source: &str, target: &str) -> &'static str {
+    use std::ffi::{c_char, CString};
+
+    extern "C" {
+        fn st_apple_pack_status(source: *const c_char, target: *const c_char) -> i32;
+    }
+    let (Ok(source), Ok(target)) = (CString::new(source), CString::new(target)) else {
+        return "unsupported";
+    };
+    match unsafe { st_apple_pack_status(source.as_ptr(), target.as_ptr()) } {
+        0 => "installed",
+        1 => "needed",
+        _ => "unsupported",
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn raw_pack_status(_: &str, _: &str) -> &'static str {
+    "unsupported"
+}
+
+/// 설정의 번역 언어 이름을 언어 코드로 바꾼다.
+fn language_code(language: &str) -> Result<&'static str, String> {
+    match language {
+        "Korean" => Ok("ko"),
+        "English" => Ok("en"),
+        "Vietnamese" => Ok("vi"),
+        "Japanese" => Ok("ja"),
+        "Simplified Chinese" => Ok("zh-Hans"),
+        other => {
+            let label = tr(
+                "Apple 번역에서 지원하지 않는 번역 언어",
+                "Apple Translation does not support this language",
+                "Apple Translation không hỗ trợ ngôn ngữ này",
+            );
+            Err(format!("{label}: {other}"))
+        }
+    }
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn parse_reply(json: &str) -> Result<Translation, Failure> {
+    let value: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    if let Some(error) = value["error"].as_str() {
+        return Err(Failure {
+            message: error.into(),
+            fix: serde_json::from_value(value["fix"].clone()).ok(),
+        });
+    }
+    let field = |name: &str| value[name].as_str().unwrap_or_default().trim().to_string();
+    Ok(Translation {
+        translation: field("translation"),
+        original: field("original"),
+        source: value["source"].as_str().map(str::to_string),
+        ..Default::default()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reply_error_becomes_err() {
+        let e = parse_reply(r#"{"translation":"","original":"x","error":"언어팩 필요","fix":"language"}"#);
+        assert_eq!(e.unwrap_err().fix, Some(crate::translator::Fix::Language));
+        let e = parse_reply(r#"{"error":"실패"}"#);
+        assert_eq!(e, Err("실패".to_string().into()));
+    }
+
+    /// 실제 Apple 번역과 OCR 을 호출한다. 메인 루프와 언어팩이 필요해 기본 실행에서는 뺀다.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore]
+    fn live_translation() {
+        let text = "The meeting starts at 3 PM.\n\n- Please bring your laptop.";
+        println!("{:?}", translate(Input::Text(text.into()), "Korean"));
+        if let Ok(path) = std::env::var("SNAP_TEST_PNG") {
+            let png = std::fs::read(path).unwrap();
+            println!("{:?}", translate(Input::Image(png), "Korean"));
+        }
+    }
+}

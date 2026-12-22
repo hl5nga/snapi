@@ -1,0 +1,372 @@
+// Apple 내장 번역(Translation)과 글자 인식(Vision). 모두 기기 안에서 처리한다.
+// Rust 와는 C 문자열(JSON)로 주고받는다.
+import AppKit
+import Foundation
+import NaturalLanguage
+import Translation
+import Vision
+
+private struct Reply: Encodable {
+    var translation = ""
+    var original = ""
+    var error: String?
+    var fix: String? // 화면에서 보여줄 해결 버튼 종류
+    var source: String? // 원문 언어 이름
+}
+
+/// 화면 언어에 맞는 문구를 고른다.
+private struct Words: Sendable {
+    let code: String
+
+    func callAsFunction(_ ko: String, _ en: String, _ vi: String) -> String {
+        code == "en" ? en : code == "vi" ? vi : ko
+    }
+}
+
+private struct Failure: Error {
+    let message: String
+    var fix: String?
+}
+
+/// kind: 0 = UTF-8 텍스트, 1 = PNG 이미지. 반환한 문자열은 st_apple_free 로 해제한다.
+@_cdecl("st_apple_translate")
+public func stAppleTranslate(
+    _ kind: Int32, _ data: UnsafePointer<UInt8>, _ length: Int, _ target: UnsafePointer<CChar>,
+    _ ui: UnsafePointer<CChar>
+) -> UnsafeMutablePointer<CChar>? {
+    let input = Data(bytes: data, count: length)
+    let targetCode = String(cString: target)
+    let words = Words(code: String(cString: ui))
+    let done = DispatchSemaphore(value: 0)
+    var reply = Reply()
+    let task = Task.detached {
+        do {
+            let original = kind == 0 ? String(decoding: input, as: UTF8.self) : try recognize(input, words)
+            reply.original = original
+            reply.source = (try? detect(original, words)).flatMap {
+                Locale(identifier: words.code).localizedString(forIdentifier: $0.minimalIdentifier)
+            }
+            reply.translation = try await translate(original, to: targetCode, words)
+        } catch let failure as Failure {
+            reply.error = failure.message
+            reply.fix = failure.fix
+        } catch {
+            reply.error = words("Apple 번역 실패", "Apple Translation failed", "Apple Translation thất bại")
+                + ": \(error.localizedDescription)"
+        }
+        done.signal()
+    }
+    if done.wait(timeout: .now() + 60) == .timedOut {
+        task.cancel()
+        let message = words("Apple 번역이 응답하지 않습니다.", "Apple Translation is not responding.", "Apple Translation không phản hồi.")
+        return encode(Reply(error: message))
+    }
+    return encode(reply)
+}
+
+private func encode(_ reply: Reply) -> UnsafeMutablePointer<CChar>? {
+    let json = (try? JSONEncoder().encode(reply)) ?? Data()
+    return strdup(String(decoding: json, as: UTF8.self))
+}
+
+@_cdecl("st_apple_available")
+public func stAppleAvailable() -> Bool {
+    if #available(macOS 26.0, *) { return true }
+    return false
+}
+
+/// "en" 처럼 지역이 없는 코드는 기본 지역(en-US)의 언어팩을 뜻한다.
+/// 다른 지역(영국 영어 등)만 설치한 경우가 있어, 설치된 변형이 있으면 그것을 쓴다.
+@available(macOS 26.0, *)
+private func resolve(_ source: Locale.Language, _ target: Locale.Language) async
+    -> (source: Locale.Language, target: Locale.Language, status: LanguageAvailability.Status)
+{
+    let availability = LanguageAvailability()
+    let status = await availability.status(from: source, to: target)
+    if status == .installed { return (source, target, status) }
+    let all = await availability.supportedLanguages
+    let variants = { (language: Locale.Language) in
+        [language] + all.filter {
+            $0.languageCode == language.languageCode
+                && (language.languageCode?.identifier != "zh" || $0.script == language.script)
+        }.sorted { $0.maximalIdentifier < $1.maximalIdentifier }
+    }
+    for from in variants(source) {
+        for to in variants(target) where await availability.status(from: from, to: to) == .installed {
+            return (from, to, .installed)
+        }
+    }
+    return (source, target, status)
+}
+
+private final class Box: @unchecked Sendable {
+    var value: Int32 = 2
+}
+
+/// 0 = 설치됨, 1 = 내려받아야 함, 2 = 지원 안 함. 메인 스레드에서 부르지 않는다.
+@_cdecl("st_apple_pack_status")
+public func stApplePackStatus(_ source: UnsafePointer<CChar>, _ target: UnsafePointer<CChar>) -> Int32 {
+    guard #available(macOS 26.0, *) else { return 2 }
+    let from = Locale.Language(identifier: String(cString: source))
+    let to = Locale.Language(identifier: String(cString: target))
+    let box = Box()
+    let done = DispatchSemaphore(value: 0)
+    Task.detached {
+        switch await resolve(from, to).status {
+        case .installed: box.value = 0
+        case .supported: box.value = 1
+        default: box.value = 2
+        }
+        done.signal()
+    }
+    return done.wait(timeout: .now() + 10) == .timedOut ? 2 : box.value
+}
+
+@_cdecl("st_apple_free")
+public func stAppleFree(_ pointer: UnsafeMutablePointer<CChar>?) {
+    free(pointer)
+}
+
+private func translate(_ text: String, to targetCode: String, _ words: Words) async throws -> String {
+    guard #available(macOS 26.0, *) else {
+        throw Failure(message: words(
+            "Apple 번역은 macOS 26 이상에서 쓸 수 있습니다.\n설정에서 번역 방식을 AI 모델로 바꾸세요.",
+            "Apple Translation needs macOS 26 or later.\nChoose AI model in Settings.",
+            "Apple Translation cần macOS 26 trở lên.\nTrong Cài đặt, đổi Công cụ dịch thành Mô hình AI."), fix: "settings")
+    }
+    let target = Locale.Language(identifier: targetCode)
+    let source = try detect(text, words)
+    let sameChinese = source.script == target.script || source.languageCode?.identifier != "zh"
+    if source.languageCode == target.languageCode && sameChinese { return text }
+
+    let pair = await resolve(source, target)
+    switch pair.status {
+    case .installed:
+        break
+    case .supported:
+        let name = { (language: Locale.Language) in
+            Locale(identifier: words.code).localizedString(forIdentifier: language.minimalIdentifier)
+                ?? language.minimalIdentifier
+        }
+        let languages = "\(name(source)), \(name(target))"
+        throw Failure(message: words(
+            "언어팩이 필요합니다: \(languages)\n시스템 설정 > 일반 > 언어 및 지역 > 번역 언어에서 내려받은 뒤 다시 시도하세요.",
+            "Languages needed: \(languages)\nDownload them in System Settings > General > Language & Region > Translation Languages, then try again.",
+            "Cần gói ngôn ngữ: \(languages)\nTải tại Cài đặt hệ thống > Cài đặt chung > Ngôn ngữ & Vùng > Ngôn ngữ dịch rồi thử lại."), fix: "language")
+    default:
+        throw Failure(message: words(
+            "Apple 번역이 지원하지 않는 언어 조합입니다.\n설정에서 번역 엔진을 AI 모델로 바꾸세요.",
+            "Apple Translation does not support this language pair.\nIn Settings, set Translation engine to AI model.",
+            "Apple Translation không hỗ trợ cặp ngôn ngữ này.\nTrong Cài đặt, đổi Công cụ dịch thành Mô hình AI."), fix: "settings")
+    }
+
+    // 줄 단위로 번역해 문단과 목록 모양을 유지한다.
+    var lines = text.components(separatedBy: "\n")
+    let requests = lines.enumerated().compactMap { index, line in
+        line.trimmingCharacters(in: .whitespaces).isEmpty
+            ? nil
+            : TranslationSession.Request(sourceText: line, clientIdentifier: String(index))
+    }
+    let session = TranslationSession(installedSource: pair.source, target: pair.target)
+    for response in try await session.translations(from: requests) {
+        if let index = response.clientIdentifier.flatMap(Int.init) {
+            lines[index] = response.targetText
+        }
+    }
+    return lines.joined(separator: "\n")
+}
+
+private func detect(_ text: String, _ words: Words) throws -> Locale.Language {
+    let recognizer = NLLanguageRecognizer()
+    recognizer.languageConstraints = [
+        .english, .korean, .japanese, .simplifiedChinese, .traditionalChinese, .vietnamese,
+        .thai, .indonesian, .french, .german, .spanish, .italian, .portuguese, .russian,
+        .arabic, .hindi, .dutch, .polish, .turkish, .ukrainian,
+    ]
+    recognizer.processString(text)
+    guard let language = recognizer.dominantLanguage else {
+        throw Failure(message: words(
+            "원문 언어를 알 수 없습니다. 조금 더 긴 문장을 선택하세요.",
+            "Could not detect the source language. Select a longer sentence.",
+            "Không nhận ra ngôn ngữ nguồn. Hãy chọn câu dài hơn."))
+    }
+    return Locale.Language(identifier: language.rawValue)
+}
+
+/// 이미지에서 글자를 읽는다. 화면 폭 때문에 넘어간 줄은 이어 붙인다.
+private func recognize(_ png: Data, _ words: Words) throws -> String {
+    let request = VNRecognizeTextRequest()
+    request.recognitionLevel = .accurate
+    request.automaticallyDetectsLanguage = true
+    try VNImageRequestHandler(data: png).perform([request])
+    let lines = (request.results ?? []).compactMap { observation in
+        observation.topCandidates(1).first.map { (text: $0.string, box: observation.boundingBox) }
+    }
+    guard !lines.isEmpty else {
+        throw Failure(message: words(
+            "이미지에서 읽을 수 있는 글자를 찾지 못했습니다.",
+            "No readable text found in the image.",
+            "Không tìm thấy chữ đọc được trong ảnh."))
+    }
+    let right = lines.map(\.box.maxX).max() ?? 1
+    var text = ""
+    var previous: CGRect?
+    for line in lines {
+        if let last = previous {
+            // Vision 좌표는 아래가 0 이다.
+            let wrapped = last.minY - line.box.maxY < line.box.height * 0.7
+                && last.minY > line.box.minY
+                && abs(last.minX - line.box.minX) < line.box.height
+                && last.maxX > right * 0.9
+                && !"•-·*".contains(line.text.first ?? " ")
+            if !wrapped {
+                text += "\n"
+            } else if !(isUnspaced(text.last) && isUnspaced(line.text.first)) {
+                text += " "
+            }
+        }
+        text += line.text
+        previous = line.box
+    }
+    return text
+}
+
+/// 띄어쓰기 없이 이어 쓰는 글자 (일본어, 중국어)
+private func isUnspaced(_ character: Character?) -> Bool {
+    guard let scalar = character?.unicodeScalars.first?.value else { return false }
+    return (0x3000...0x30FF).contains(scalar) || (0x4E00...0x9FFF).contains(scalar)
+}
+
+// MARK: - 화면 영역의 글자 복사 (표는 칸을 나눠서)
+
+private struct Block: Encodable {
+    var text: String?
+    var rows: [[String]]?
+}
+
+private struct Extracted: Encodable {
+    var blocks: [Block] = []
+    var error: String?
+}
+
+private final class Result26: @unchecked Sendable {
+    var value = Extracted()
+}
+
+/// PNG 에서 글과 표를 읽는 순서대로 돌려준다. 반환한 문자열은 st_apple_free 로 해제한다.
+@_cdecl("st_apple_extract")
+public func stAppleExtract(_ data: UnsafePointer<UInt8>, _ length: Int, _ ui: UnsafePointer<CChar>) -> UnsafeMutablePointer<CChar>? {
+    let input = Data(bytes: data, count: length)
+    let words = Words(code: String(cString: ui))
+    let done = DispatchSemaphore(value: 0)
+    let result = Result26()
+    let task = Task.detached {
+        do {
+            if #available(macOS 26.0, *) {
+                result.value.blocks = try await document(input)
+            }
+            // 이전 macOS 이거나 문서 인식이 아무것도 못 찾으면 일반 글자 인식을 쓴다.
+            if result.value.blocks.isEmpty {
+                result.value.blocks = [Block(text: try recognize(input, words))]
+            }
+        } catch let failure as Failure {
+            result.value.error = failure.message
+        } catch {
+            result.value.error = words("글자 인식 실패", "Text recognition failed", "Không nhận dạng được chữ")
+                + ": \(error.localizedDescription)"
+        }
+        done.signal()
+    }
+    // 처음 한 번은 인식 모델 준비에 1분 가까이 걸릴 수 있다.
+    if done.wait(timeout: .now() + 180) == .timedOut {
+        task.cancel()
+        result.value = Extracted(error: words("글자 인식이 응답하지 않습니다.", "Text recognition is not responding.", "Nhận dạng chữ không phản hồi."))
+    }
+    let json = (try? JSONEncoder().encode(result.value)) ?? Data()
+    return strdup(String(decoding: json, as: UTF8.self))
+}
+
+@available(macOS 26.0, *)
+private func document(_ png: Data) async throws -> [Block] {
+    var request = RecognizeDocumentsRequest()
+    request.textRecognitionOptions.automaticallyDetectLanguage = true
+    var found: [(top: CGFloat, block: Block)] = []
+    for observation in try await request.perform(on: png) {
+        let document = observation.document
+        var areas: [CGRect] = []
+        for table in document.tables {
+            let area = table.boundingRegion.boundingBox.cgRect
+            areas.append(area)
+            found.append((area.maxY, Block(rows: grid(table, png))))
+        }
+        // 표 안의 글은 표에 이미 들어 있다.
+        for paragraph in document.paragraphs {
+            let box = paragraph.boundingRegion.boundingBox.cgRect
+            if areas.contains(where: { $0.contains(CGPoint(x: box.midX, y: box.midY)) }) { continue }
+            found.append((box.maxY, Block(text: paragraph.transcript)))
+        }
+    }
+    // Vision 좌표는 아래가 0 이므로 위에서부터 늘어놓는다.
+    return found.sorted { $0.top > $1.top }.map(\.block)
+}
+
+@available(macOS 26.0, *)
+private func grid(_ table: DocumentObservation.Container.Table, _ png: Data) -> [[String]] {
+    let cells = table.rows.flatMap { $0 }
+    let height = (cells.map(\.rowRange.upperBound).max() ?? -1) + 1
+    let width = (cells.map(\.columnRange.upperBound).max() ?? -1) + 1
+    var rows = Array(repeating: Array(repeating: "", count: width), count: height)
+    var covered = Array(repeating: Array(repeating: false, count: width), count: height)
+    var rowSpan: [Int: (CGFloat, CGFloat)] = [:]
+    var columnSpan: [Int: (CGFloat, CGFloat)] = [:]
+    for cell in cells {
+        let text = cell.content.text.transcript
+        rows[cell.rowRange.lowerBound][cell.columnRange.lowerBound] = text
+        if text.isEmpty { continue }
+        for r in cell.rowRange { for c in cell.columnRange { covered[r][c] = true } }
+        let box = cell.content.text.boundingRegion.boundingBox.cgRect
+        if cell.rowRange.count == 1 {
+            let old = rowSpan[cell.rowRange.lowerBound] ?? (box.minY, box.maxY)
+            rowSpan[cell.rowRange.lowerBound] = (min(old.0, box.minY), max(old.1, box.maxY))
+        }
+        if cell.columnRange.count == 1 {
+            let old = columnSpan[cell.columnRange.lowerBound] ?? (box.minX, box.maxX)
+            columnSpan[cell.columnRange.lowerBound] = (min(old.0, box.minX), max(old.1, box.maxX))
+        }
+    }
+    // 한 글자짜리 숫자는 빠지는 일이 있어, 빈 칸은 그 자리만 잘라 다시 읽는다.
+    guard let image = NSBitmapImageRep(data: png)?.cgImage else { return rows }
+    for r in 0..<height {
+        for c in 0..<width where rows[r][c].isEmpty && !covered[r][c] {
+            guard let y = rowSpan[r], let x = columnSpan[c] else { continue }
+            let area = CGRect(
+                x: x.0 * CGFloat(image.width), y: (1 - y.1) * CGFloat(image.height),
+                width: (x.1 - x.0) * CGFloat(image.width), height: (y.1 - y.0) * CGFloat(image.height)
+            ).insetBy(dx: -6, dy: -6)
+            if let crop = image.cropping(to: area) { rows[r][c] = readCell(crop) }
+        }
+    }
+    return rows
+}
+
+/// 작은 조각은 흰 여백을 두고 키워야 글자 하나도 읽힌다.
+private func readCell(_ image: CGImage) -> String {
+    let scale = 3
+    let size = (w: image.width * scale + 120, h: image.height * scale + 120)
+    guard let context = CGContext(
+        data: nil, width: size.w, height: size.h, bitsPerComponent: 8, bytesPerRow: 0,
+        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+    else { return "" }
+    // 바탕색은 조각의 가장자리 색을 그대로 늘린 것으로 맞춘다.
+    if let corner = image.cropping(to: CGRect(x: 0, y: 0, width: 1, height: 1)) {
+        context.draw(corner, in: CGRect(x: 0, y: 0, width: size.w, height: size.h))
+    }
+    context.interpolationQuality = .high
+    context.draw(image, in: CGRect(x: 60, y: 60, width: image.width * scale, height: image.height * scale))
+    guard let padded = context.makeImage() else { return "" }
+    let request = VNRecognizeTextRequest()
+    request.recognitionLevel = .accurate
+    request.usesLanguageCorrection = false
+    try? VNImageRequestHandler(cgImage: padded).perform([request])
+    return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+}
