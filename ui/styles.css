@@ -87,6 +87,15 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 
 #preview { white-space: pre; overflow-x: auto; tab-size: 14; font-size: 12px; border-top: 1px solid var(--line); padding-top: 10px; color: var(--muted); }
 
+#items, #codes { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+#items[hidden], #codes[hidden] { display: none; }
+#items li { display: flex; align-items: center; gap: 6px; }
+.item-text { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#codes li { display: flex; flex-direction: column; gap: 4px; background: var(--card); border: .5px solid var(--line); border-radius: 10px; padding: 8px 10px; }
+#codes li.all { background: none; border: 0; padding: 0; }
+#codes .domain { font-size: 17px; overflow-wrap: anywhere; }
+.code-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 80px; overflow-y: auto; }
+.code-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .tools { display: flex; gap: 8px; flex-wrap: wrap; }
 /* 요약·할 일·번역: 결과 아래의 별도 칸 */
 #extra { flex: 0 1 auto; min-height: 160px; display: flex; flex-direction: column; background: var(--card); border: .5px solid var(--line); border-radius: 10px; }

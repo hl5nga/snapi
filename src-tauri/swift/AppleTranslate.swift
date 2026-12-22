@@ -253,6 +253,31 @@ private final class Result26: @unchecked Sendable {
     var value = Extracted()
 }
 
+private struct Barcode: Encodable {
+    var symbology: String
+    var value: String
+}
+
+/// PNG 안의 QR·바코드를 JSON 배열로 돌려준다. 반환한 문자열은 st_apple_free 로 해제한다.
+@_cdecl("st_apple_codes")
+public func stAppleCodes(_ data: UnsafePointer<UInt8>, _ length: Int) -> UnsafeMutablePointer<CChar>? {
+    let request = VNDetectBarcodesRequest()
+    request.symbologies = [.qr, .ean13, .ean8, .code128, .code39, .dataMatrix, .pdf417]
+    try? VNImageRequestHandler(data: Data(bytes: data, count: length)).perform([request])
+    var found: [Barcode] = []
+    // 위에서 아래, 왼쪽에서 오른쪽 순서로. 같은 코드는 한 번만.
+    let ordered = (request.results ?? []).sorted {
+        ($0.boundingBox.maxY, $1.boundingBox.minX) > ($1.boundingBox.maxY, $0.boundingBox.minX)
+    }
+    for observation in ordered {
+        guard let value = observation.payloadStringValue, !value.isEmpty,
+              !found.contains(where: { $0.value == value }) else { continue }
+        found.append(Barcode(symbology: observation.symbology.rawValue, value: value))
+    }
+    let json = (try? JSONEncoder().encode(found)) ?? Data("[]".utf8)
+    return strdup(String(decoding: json, as: UTF8.self))
+}
+
 /// PNG 에서 글과 표를 읽는 순서대로 돌려준다. 반환한 문자열은 st_apple_free 로 해제한다.
 @_cdecl("st_apple_extract")
 public func stAppleExtract(_ data: UnsafePointer<UInt8>, _ length: Int, _ ui: UnsafePointer<CChar>) -> UnsafeMutablePointer<CChar>? {

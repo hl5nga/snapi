@@ -1,9 +1,12 @@
 mod apple;
+mod basket;
 mod capture;
 mod chatgpt;
 mod clip;
+mod codes;
 mod i18n;
 mod page;
+mod save;
 mod selection;
 mod settings;
 mod translator;
@@ -24,6 +27,7 @@ use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, State, WindowEvent,
 };
 use tauri_plugin_autostart::ManagerExt as _;
+use tauri_plugin_dialog::DialogExt as _;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use translator::{Config, Failure, Fix, Input, Task, Translation};
 
@@ -66,6 +70,16 @@ struct AppState {
     notice: Mutex<Option<Notice>>,
     source: Mutex<Option<Source>>, // 교체하기가 돌아갈 곳
     page: Mutex<Option<page::Levels>>, // 가져온 본문 후보
+    view: Mutex<Option<View>>, // 결과 창에 보이는 복사 내용
+    basket: Mutex<Vec<Vec<clip::Block>>>, // 더 담기 목록. 메모리에만 둔다
+    codes: Mutex<Vec<codes::Code>>,
+    saving: AtomicBool, // 저장 창이 떠 있다
+}
+
+#[derive(Clone)]
+enum View {
+    Capture(Vec<clip::Block>),
+    Basket,
 }
 
 #[derive(Clone)]
@@ -81,6 +95,7 @@ enum Action {
     Image,
     Copy, // 화면 영역의 글자를 클립보드로
     Page, // 마우스 아래 웹 페이지의 본문
+    More, // 영역을 읽어 담기 목록에 더한다
 }
 
 /// 번역 언어 목록. 앞은 설정 값, 뒤는 그 언어로 쓴 이름.
@@ -222,7 +237,7 @@ fn start(app: &AppHandle, action: Action) {
     let state = app.state::<AppState>();
     let settings = state.settings.lock().unwrap().clone();
     // 글자 복사는 기기에서만 처리해 API 키가 필요 없다.
-    let api_key = if matches!(action, Action::Copy | Action::Page) {
+    let api_key = if matches!(action, Action::Copy | Action::Page | Action::More) {
         String::new()
     } else {
         match api_key_or_settings(app, &settings) {
@@ -239,7 +254,7 @@ fn start(app: &AppHandle, action: Action) {
                 "Không đọc được văn bản đã chọn.\nHãy cho phép Snapi trong Quyền riêng tư & Bảo mật > Điều khiển thiết bị và truy cập dữ liệu (macOS cũ: Trợ năng).",
             ), Some(Fix::Accessibility));
         }
-        Action::Image | Action::Copy if !capture::ensure_permission() => {
+        Action::Image | Action::Copy | Action::More if !capture::ensure_permission() => {
             return show_failure(app, tr(
                 "화면을 캡처할 수 없습니다.\n개인정보 보호 및 보안 > 화면 및 시스템 오디오 녹음에서 Snapi를 허용한 뒤 앱을 다시 실행하세요.",
                 "Can’t capture the screen.\nAllow Snapi in Privacy & Security > Screen & System Audio Recording, then restart the app.",
@@ -253,11 +268,13 @@ fn start(app: &AppHandle, action: Action) {
     }
     let id = state.request.fetch_add(1, Ordering::SeqCst) + 1;
     *state.source.lock().unwrap() = None;
+    *state.view.lock().unwrap() = None;
+    state.codes.lock().unwrap().clear();
     // 결과 창이 뜨기 전에, 글을 선택한 앱을 기억한다.
     let origin = matches!(action, Action::Text).then(selection::origin).flatten();
     // 마우스 위치는 결과 창이 움직이기 전에 읽는다.
     let mouse = matches!(action, Action::Page).then(page::mouse).flatten();
-    if matches!(action, Action::Image | Action::Copy | Action::Page) {
+    if matches!(action, Action::Image | Action::Copy | Action::Page | Action::More) {
         if let Some(window) = app.get_webview_window("main") {
             let _ = window.hide(); // 결과 창이 캡처를 가리지 않게
         }
@@ -271,7 +288,7 @@ fn start(app: &AppHandle, action: Action) {
     tauri::async_runtime::spawn(async move {
         let input = tauri::async_runtime::spawn_blocking(move || match action {
             Action::Text => selection::read().map(Input::Text),
-            Action::Image | Action::Copy => capture::select_region().map(Input::Image),
+            Action::Image | Action::Copy | Action::More => capture::select_region().map(Input::Image),
             Action::Page => None,
         })
         .await
@@ -288,12 +305,20 @@ fn start(app: &AppHandle, action: Action) {
                     "Chưa chọn văn bản.\nChọn văn bản rồi thử lại. Với chữ trong ảnh, hãy dùng “Dịch vùng màn hình”.",
                 ), Some(Fix::Capture));
             }
+            if matches!(action, Action::More) {
+                show_basket(&app); // 담기를 그만두면 지금까지 담은 것을 보여준다
+            }
             return; // 영역 선택은 Esc 로 취소한 것
         };
 
-        if let (Action::Copy, Input::Image(png)) = (action, &input) {
-            copy_and_show(app.clone(), png.clone(), id).await;
+        if let (Action::Copy | Action::More, Input::Image(png)) = (action, &input) {
+            copy_and_show(app.clone(), png.clone(), id, matches!(action, Action::More)).await;
             return;
+        }
+        if let Input::Image(png) = &input {
+            let png = png.clone();
+            let found = tauri::async_runtime::spawn_blocking(move || apple::codes(&png)).await.unwrap_or_default();
+            *state.codes.lock().unwrap() = found;
         }
         let mut settings = settings;
         let mut chosen = None;
@@ -376,8 +401,8 @@ fn page_step(app: AppHandle, state: State<AppState>, step: i32) {
     show_page(&app);
 }
 
-/// 영역의 글과 표를 클립보드에 넣고 잠깐 알려준다.
-async fn copy_and_show(app: AppHandle, png: Vec<u8>, id: u64) {
+/// 영역의 글과 표를 클립보드에 넣고 잠깐 알려준다. `more` 면 담기 목록에 더한다.
+async fn copy_and_show(app: AppHandle, png: Vec<u8>, id: u64, more: bool) {
     show_panel(
         &app,
         Panel::Note {
@@ -387,20 +412,37 @@ async fn copy_and_show(app: AppHandle, png: Vec<u8>, id: u64) {
             page: None,
         },
     );
-    let result = tauri::async_runtime::spawn_blocking(move || apple::extract(&png))
-        .await
-        .unwrap_or_else(|e| Err(e.to_string()));
-    if app.state::<AppState>().request.load(Ordering::SeqCst) != id {
+    let result = tauri::async_runtime::spawn_blocking(move || (apple::extract(&png), apple::codes(&png))).await;
+    let state = app.state::<AppState>();
+    if state.request.load(Ordering::SeqCst) != id {
         return;
     }
+    let (result, found) = match result {
+        Ok(pair) => pair,
+        Err(e) => return show_failure(&app, &e.to_string(), None),
+    };
     let blocks = match result {
         Ok(blocks) => clip::tidy(blocks),
+        // 글은 없고 코드만 있는 영역
+        Err(_) if !found.is_empty() => code_blocks(&found),
         Err(message) => return show_failure(&app, &message, None),
     };
+    let code_preview = found.iter().map(codes::Code::display).collect::<Vec<_>>().join("\n\n");
+    *state.codes.lock().unwrap() = found;
+    if more {
+        let mut basket = state.basket.lock().unwrap();
+        if !blocks.is_empty() && basket.len() < basket::LIMIT {
+            basket.push(blocks);
+        }
+        drop(basket);
+        refresh_tray(&app);
+        return show_basket(&app);
+    }
+    *state.view.lock().unwrap() = Some(View::Capture(blocks.clone()));
     // 클립보드는 메인 스레드에서 쓴다.
     let target = app.clone();
     let _ = app.run_on_main_thread(move || {
-        if !clip::write(&blocks) {
+        if !blocks.is_empty() && !clip::write(&blocks) {
             return show_failure(&target, tr(
                 "클립보드에 복사하지 못했습니다.",
                 "Could not copy to the clipboard.",
@@ -413,11 +455,197 @@ async fn copy_and_show(app: AppHandle, png: Vec<u8>, id: u64) {
                 "vi" => format!("✓ Đã sao chép bảng ({rows} hàng × {columns} cột)"),
                 _ => format!("✓ Table copied ({rows} rows × {columns} columns)"),
             },
+            None if blocks.is_empty() => tr("코드를 읽었습니다", "Code found", "Đã đọc mã").into(),
             None => tr("✓ 글자를 복사했습니다", "✓ Text copied", "✓ Đã sao chép chữ").into(),
         };
-        show_panel(&target, Panel::Note { summary, preview: clip::plain(&blocks), tools: true, page: None });
+        let preview = if blocks.is_empty() { code_preview } else { clip::plain(&blocks) };
+        show_panel(&target, Panel::Note { summary, preview, tools: true, page: None });
         hide_later(target.clone(), id);
     });
+}
+
+/// 코드만 읽었을 때 복사·담기에 쓸 글. 비밀번호가 있는 코드는 자동으로 복사하지 않는다.
+fn code_blocks(found: &[codes::Code]) -> Vec<clip::Block> {
+    found
+        .iter()
+        .filter(|c| c.password().is_none())
+        .map(|c| clip::Block { text: Some(c.value.clone()), rows: None })
+        .collect()
+}
+
+/// 결과 창에 보이는 복사 내용
+fn viewed_blocks(state: &AppState) -> Option<Vec<clip::Block>> {
+    match state.view.lock().unwrap().clone()? {
+        View::Capture(blocks) => Some(blocks),
+        View::Basket => Some(basket::merge(&state.basket.lock().unwrap())),
+    }
+}
+
+fn show_basket(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let (count, blocks) = {
+        let basket = state.basket.lock().unwrap();
+        (basket.len(), basket::merge(&basket))
+    };
+    if count == 0 {
+        *state.view.lock().unwrap() = None;
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.hide();
+        }
+        return;
+    }
+    *state.view.lock().unwrap() = Some(View::Basket);
+    let summary = match i18n::current().code() {
+        "ko" => format!("{count}개 담음"),
+        "vi" => format!("Đã gom {count} mục"),
+        _ => format!("{count} collected"),
+    };
+    show_panel(app, Panel::Note { summary, preview: clip::plain(&blocks), tools: true, page: None });
+}
+
+/// 메뉴 막대에서 담기 목록을 연다.
+fn open_basket(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    state.request.fetch_add(1, Ordering::SeqCst);
+    *state.source.lock().unwrap() = None;
+    state.codes.lock().unwrap().clear();
+    show_basket(app);
+}
+
+#[derive(serde::Serialize)]
+struct Copied {
+    table: bool,
+    /// 담기 목록이면 항목마다 첫 줄
+    items: Vec<String>,
+    /// 더 담을 수 있다
+    room: bool,
+}
+
+#[tauri::command]
+fn get_copied(state: State<AppState>) -> Option<Copied> {
+    let view = state.view.lock().unwrap().clone()?;
+    let blocks = viewed_blocks(&state)?;
+    let basket = state.basket.lock().unwrap();
+    let items = match view {
+        View::Capture(_) => Vec::new(),
+        View::Basket => basket
+            .iter()
+            .map(|b| clip::plain(b).lines().next().unwrap_or("").replace('\t', " · ").chars().take(60).collect())
+            .collect(),
+    };
+    Some(Copied { table: clip::table_size(&blocks).is_some(), items, room: basket.len() < basket::LIMIT })
+}
+
+#[tauri::command]
+fn add_more(app: AppHandle, state: State<AppState>) {
+    let view = state.view.lock().unwrap().clone();
+    match view {
+        // 지금 보는 것부터 담고 다음 영역을 고른다.
+        Some(View::Capture(blocks)) if !blocks.is_empty() => {
+            let mut basket = state.basket.lock().unwrap();
+            if basket.len() < basket::LIMIT {
+                basket.push(blocks);
+            }
+        }
+        Some(_) => {}
+        None => return,
+    }
+    refresh_tray(&app);
+    start(&app, Action::More);
+}
+
+/// 담은 항목을 지우거나(`up` = false) 한 칸 위로 올린다.
+#[tauri::command]
+fn edit_basket(app: AppHandle, state: State<AppState>, index: usize, up: bool) {
+    {
+        let mut basket = state.basket.lock().unwrap();
+        if index >= basket.len() {
+            return;
+        }
+        if !up {
+            basket.remove(index);
+        } else if index > 0 {
+            basket.swap(index, index - 1);
+        }
+    }
+    refresh_tray(&app);
+    show_basket(&app);
+}
+
+#[tauri::command]
+fn clear_basket(app: AppHandle, state: State<AppState>) {
+    state.basket.lock().unwrap().clear();
+    refresh_tray(&app);
+    show_basket(&app);
+}
+
+/// 표의 칸이 나뉘도록 두 형식으로 다시 복사한다. 메인 스레드의 동기 명령이다.
+#[tauri::command]
+fn copy_copied(state: State<AppState>) -> bool {
+    viewed_blocks(&state).is_some_and(|blocks| !blocks.is_empty() && clip::write(&blocks))
+}
+
+/// 저장 위치를 묻고 표를 저장한다. 취소하면 None.
+#[tauri::command]
+async fn save_table(app: AppHandle, excel: bool) -> Result<Option<String>, String> {
+    let state = app.state::<AppState>();
+    let Some(blocks) = viewed_blocks(&state) else {
+        return Ok(None);
+    };
+    if state.saving.swap(true, Ordering::SeqCst) {
+        return Ok(None);
+    }
+    let extension = if excel { "xlsx" } else { "csv" };
+    let name = format!("Snapi-{}.{extension}", date("+%Y%m%d-%H%M"));
+    let mut dialog = app
+        .dialog()
+        .file()
+        .set_file_name(&name)
+        .add_filter(if excel { "Excel" } else { "CSV" }, &[extension]);
+    if let Some(window) = app.get_webview_window("main") {
+        dialog = dialog.set_parent(&window);
+    }
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let Some(path) = dialog.blocking_save_file() else {
+            return Ok(None);
+        };
+        let path = path.into_path().map_err(|e| e.to_string())?;
+        save::save(&blocks, excel, &path)?;
+        Ok(path.file_name().map(|n| n.to_string_lossy().into_owned()))
+    })
+    .await
+    .unwrap_or_else(|e| Err(e.to_string()));
+    state.saving.store(false, Ordering::SeqCst);
+    result
+}
+
+#[tauri::command]
+fn get_codes(state: State<AppState>) -> Vec<codes::View> {
+    state.codes.lock().unwrap().iter().map(codes::Code::view).collect()
+}
+
+/// 코드 하나(또는 모두)를 복사한다. 비밀번호는 webview 를 거치지 않는다.
+#[tauri::command]
+fn copy_code(state: State<AppState>, index: Option<usize>, password: bool) {
+    let found = state.codes.lock().unwrap().clone();
+    let text = match index.map(|i| found.get(i)) {
+        Some(Some(code)) if password => code.password().unwrap_or_default(),
+        Some(Some(code)) => code.copy_text(),
+        Some(None) => return,
+        None => found.iter().map(codes::Code::copy_text).collect::<Vec<_>>().join("\n"),
+    };
+    if !text.is_empty() {
+        selection::copy_text(&text);
+    }
+}
+
+/// 사용자가 눌렀을 때만 http/https 주소를 연다.
+#[tauri::command]
+fn open_code(state: State<AppState>, index: usize) {
+    let url = state.codes.lock().unwrap().get(index).and_then(codes::Code::url);
+    if let Some(url) = url {
+        let _ = std::process::Command::new("/usr/bin/open").arg(url.as_str()).status();
+    }
 }
 
 /// 사용자가 창을 누르지도, 마우스를 올려 두지도 않으면 잠시 뒤 닫는다.
@@ -432,6 +660,10 @@ fn hide_later(app: AppHandle, id: u64) {
             let Some(window) = app.get_webview_window("main") else {
                 return;
             };
+            if app.state::<AppState>().saving.load(Ordering::SeqCst) {
+                seconds = 2;
+                continue;
+            }
             if window.is_focused().unwrap_or(false) {
                 return;
             }
@@ -511,7 +743,16 @@ async fn translate_and_show(
                     engine: engine.into(),
                     ..t
                 }),
-                Err(e) => Panel::Failure(e),
+                // 글 없이 코드만 있는 영역
+                Err(e) => match app.state::<AppState>().codes.lock().unwrap().is_empty() {
+                    true => Panel::Failure(e),
+                    false => Panel::Note {
+                        summary: tr("코드를 읽었습니다", "Code found", "Đã đọc mã").into(),
+                        preview: String::new(),
+                        tools: false,
+                        page: None,
+                    },
+                },
             },
         );
     }
@@ -764,8 +1005,12 @@ async fn translate_below(app: &AppHandle, text: String, settings: Settings, id: 
 }
 
 fn today() -> String {
+    date("+%Y-%m-%d (%A)")
+}
+
+fn date(format: &str) -> String {
     std::process::Command::new("/bin/date")
-        .arg("+%Y-%m-%d (%A)")
+        .arg(format)
         .env("LC_ALL", "C")
         .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
@@ -1079,7 +1324,23 @@ fn tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     )?;
     let first = PredefinedMenuItem::separator(app)?;
     let second = PredefinedMenuItem::separator(app)?;
-    Menu::with_items(app, &[&text, &capture, &copy, &page, &first, &languages, &second, &settings, &quit])
+    let menu = Menu::with_items(app, &[&text, &capture, &copy, &page, &first, &languages, &second, &settings, &quit])?;
+    let count = app.state::<AppState>().basket.lock().unwrap().len();
+    if count > 0 {
+        let label = format!("{} ({count})", tr("담기 목록", "Collected", "Danh sách đã gom"));
+        menu.insert(&MenuItem::with_id(app, "basket", label, true, None::<&str>)?, 4)?;
+    }
+    Ok(menu)
+}
+
+/// 담은 개수를 메뉴에 반영한다.
+fn refresh_tray(app: &AppHandle) {
+    let target = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let (Some(tray), Ok(menu)) = (target.tray_by_id(TRAY), tray_menu(&target)) {
+            let _ = tray.set_menu(Some(menu));
+        }
+    });
 }
 
 /// 메뉴에서 번역 언어를 고르면 저장하고 메뉴와 설정 창을 맞춘다.
@@ -1171,6 +1432,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
             "capture" => start(app, Action::Image),
             "copy" => start(app, Action::Copy),
             "page" => start(app, Action::Page),
+            "basket" => open_basket(app),
             "settings" => show_settings(app),
             "quit" => app.exit(0),
             id => {
@@ -1186,12 +1448,22 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             None,
         ))
         .invoke_handler(tauri::generate_handler![
             get_panel,
+            get_copied,
+            add_more,
+            edit_basket,
+            clear_basket,
+            copy_copied,
+            save_table,
+            get_codes,
+            copy_code,
+            open_code,
             get_appearance,
             get_settings,
             save_settings,
@@ -1237,6 +1509,10 @@ pub fn run() {
                 request: AtomicU64::new(0),
                 notice: Mutex::new(None),
                 source: Mutex::new(None),
+                view: Mutex::new(None),
+                basket: Mutex::new(Vec::new()),
+                codes: Mutex::new(Vec::new()),
+                saving: AtomicBool::new(false),
                 page: Mutex::new(None),
             });
             i18n::set(settings.ui_language);

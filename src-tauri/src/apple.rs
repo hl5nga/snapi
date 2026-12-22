@@ -87,6 +87,32 @@ pub fn extract(_: &[u8]) -> Result<Vec<crate::clip::Block>, String> {
     Err("macOS only".into())
 }
 
+/// 화면 영역의 QR·바코드. 기기 안에서 처리한다.
+#[cfg(target_os = "macos")]
+pub fn codes(png: &[u8]) -> Vec<crate::codes::Code> {
+    use std::ffi::{c_char, CStr};
+
+    extern "C" {
+        fn st_apple_codes(data: *const u8, length: isize) -> *mut c_char;
+        fn st_apple_free(pointer: *mut c_char);
+    }
+
+    unsafe {
+        let pointer = st_apple_codes(png.as_ptr(), png.len() as isize);
+        if pointer.is_null() {
+            return Vec::new();
+        }
+        let codes = serde_json::from_slice(CStr::from_ptr(pointer).to_bytes()).unwrap_or_default();
+        st_apple_free(pointer);
+        codes
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn codes(_: &[u8]) -> Vec<crate::codes::Code> {
+    Vec::new()
+}
+
 /// Apple 번역을 쓸 수 있는 macOS 인지. 다른 OS 에서는 설정 기본값을 바꾸지 않도록 true.
 pub fn available() -> bool {
     #[cfg(target_os = "macos")]
@@ -195,5 +221,16 @@ mod tests {
             let png = std::fs::read(path).unwrap();
             println!("{:?}", translate(Input::Image(png), "Korean"));
         }
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod code_tests {
+    /// SNAPI_CODES_PNG=파일 cargo test codes_from_file -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn codes_from_file() {
+        let png = std::fs::read(std::env::var("SNAPI_CODES_PNG").unwrap()).unwrap();
+        println!("{:?}", super::codes(&png));
     }
 }

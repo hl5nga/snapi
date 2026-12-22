@@ -46,6 +46,8 @@ function render(next) {
   $("narrower").disabled = !page?.narrower;
   $("preview").classList.toggle("prose", Boolean(page));
   $("actions").hidden = !failed;
+  showCopied(next);
+  showCodes(next);
   const capture = failed && value.fix === "capture";
   $("openSettings").hidden = !(failed && value.fix) || capture;
   $("openSettings").textContent = t(failed && value.fix === "settings" ? "openSettings" : "openSystemSettings");
@@ -53,7 +55,7 @@ function render(next) {
   $("captureArea").textContent = t("imageShortcut");
   $("retry").hidden = failed && value.fix === "screen"; // 다시 실행해야 풀린다
   $("translation").classList.toggle("error", failed);
-  const loading = kind === "loading" || (note && !value.preview);
+  const loading = kind === "loading" || (note && value.tools && !value.preview);
   $("spinner").hidden = !loading;
   $("cancelHint").hidden = !loading;
   $("content").classList.toggle("loading", loading);
@@ -73,6 +75,100 @@ async function showEngines(current) {
   $("engine").title = current === "apple" ? t("appleEngine") : "";
   $("engine").hidden = false;
   $("engineName").hidden = true;
+  fit();
+}
+
+function button(label, action) {
+  const element = document.createElement("button");
+  element.type = "button";
+  element.textContent = label;
+  element.addEventListener("click", () => action(element));
+  return element;
+}
+
+function line(tag, className, text) {
+  const element = document.createElement(tag);
+  element.className = className;
+  element.textContent = text;
+  return element;
+}
+
+// 방금 읽은 글·표와 담기 목록에 쓰는 버튼
+let copied = null;
+
+async function showCopied(shown) {
+  copied = null;
+  for (const id of ["items", "addMore", "saveCsv", "saveExcel", "clearBasket"]) $(id).hidden = true;
+  const { kind, value } = shown;
+  if (kind !== "note" || !value.tools || !value.preview || value.page) return;
+  const found = await invoke("get_copied");
+  if (panel !== shown || !found) return;
+  copied = found;
+  const basket = found.items.length > 0;
+  $("addMore").hidden = !found.room;
+  $("saveCsv").hidden = !found.table;
+  $("saveExcel").hidden = !found.table;
+  $("clearBasket").hidden = !basket;
+  $("copyNote").textContent = t(basket ? "copyAll" : "copy");
+  $("items").hidden = !basket;
+  $("items").replaceChildren(
+    ...found.items.map((text, index) => {
+      const item = document.createElement("li");
+      const up = button("↑", () => invoke("edit_basket", { index, up: true }));
+      up.disabled = index === 0;
+      up.title = t("moveUp");
+      const remove = button("✕", () => invoke("edit_basket", { index, up: false }));
+      remove.title = t("delete");
+      item.append(line("span", "item-text", `${index + 1}. ${text}`), up, remove);
+      return item;
+    }),
+  );
+  fit();
+}
+
+// QR·바코드. 주소는 도메인을 크게 보여주고 누를 때만 연다.
+async function showCodes(shown) {
+  $("codes").hidden = true;
+  $("codes").replaceChildren();
+  if (shown.kind === "loading") return;
+  const found = (await invoke("get_codes")) ?? [];
+  if (panel !== shown || !found.length) return;
+  const copyButton = (label, args) =>
+    button(label, async (element) => {
+      await invoke("copy_code", args);
+      element.textContent = t("copied");
+    });
+  const rows = found.map((code, index) => {
+    const item = document.createElement("li");
+    item.append(line("small", "", code.kind));
+    if (code.domain) item.append(line("strong", "domain", code.domain));
+    item.append(line("div", "code-text", code.text));
+    const actions = line("div", "code-actions", "");
+    actions.append(copyButton(t("copy"), { index, password: false }));
+    if (code.secret) actions.append(copyButton(t("copyPassword"), { index, password: true }));
+    if (code.domain) actions.append(button(t("openLink"), () => invoke("open_code", { index })));
+    item.append(actions);
+    return item;
+  });
+  if (found.length > 1) {
+    const all = document.createElement("li");
+    all.className = "all";
+    all.append(copyButton(t("copyAll"), { index: null, password: false }));
+    rows.push(all);
+  }
+  $("codes").replaceChildren(...rows);
+  $("codes").hidden = false;
+  fit();
+}
+
+async function save(excel) {
+  const shown = panel;
+  try {
+    const name = await invoke("save_table", { excel });
+    if (name && panel === shown) $("translation").textContent = `${t("saved")}: ${name}`;
+  } catch (error) {
+    if (panel === shown) $("translation").textContent = `${t("saveFailed")}: ${error}`;
+  }
   fit();
 }
 
@@ -148,6 +244,10 @@ $("summarize").addEventListener("click", () => runTask("summary"));
 $("findTasks").addEventListener("click", () => runTask("tasks"));
 $("translateNote").addEventListener("click", () => runTask("translate"));
 $("copyNote").addEventListener("click", copy);
+$("addMore").addEventListener("click", () => invoke("add_more"));
+$("saveCsv").addEventListener("click", () => save(false));
+$("saveExcel").addEventListener("click", () => save(true));
+$("clearBasket").addEventListener("click", () => invoke("clear_basket"));
 $("extraCopy").addEventListener("click", async () => {
   await navigator.clipboard.writeText($("extraText").textContent);
   $("extraCopy").textContent = t("copied");
@@ -158,7 +258,8 @@ async function copy() {
     await navigator.clipboard.writeText($("translation").textContent);
     $("copy").textContent = t("copied");
   } else if (panel.kind === "note" && panel.value.preview) {
-    await navigator.clipboard.writeText($("preview").textContent);
+    // 표는 칸이 나뉘게 앱에서 HTML 과 함께 넣는다.
+    if (!copied || !(await invoke("copy_copied"))) await navigator.clipboard.writeText($("preview").textContent);
     $("copyNote").textContent = t("copied");
   }
 }

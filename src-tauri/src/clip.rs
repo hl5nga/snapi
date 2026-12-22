@@ -59,7 +59,7 @@ fn defuse(value: &str) -> String {
     }
 }
 
-fn one_line(cell: &str) -> String {
+pub fn one_line(cell: &str) -> String {
     defuse(cell.replace(['\t', '\r', '\n'], " ").trim())
 }
 

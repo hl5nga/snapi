@@ -22,6 +22,8 @@ sha2 = "0.10"
 getrandom = "0.2"
 tokio = { version = "1", features = ["sync"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
+tauri-plugin-dialog = "2"
+rust_xlsxwriter = "0.107.0"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", features = ["apple-native"] }
