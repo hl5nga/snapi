@@ -43,6 +43,8 @@
           <option value="light" data-i18n="themeLight">라이트</option>
           <option value="dark" data-i18n="themeDark">다크</option>
           <option value="purple" data-i18n="themePurple">미드나잇 퍼플</option>
+          <option value="metallic" data-i18n="themeMetallic">메탈릭</option>
+          <option value="royalblue" data-i18n="themeRoyal">로열 블루</option>
         </select>
       </div>
       <div class="row">
@@ -63,6 +65,16 @@
       <div class="row">
         <label for="language" data-i18n="language">번역 언어</label>
         <select id="language">
+          <option value="Korean">한국어</option>
+          <option value="English">English</option>
+          <option value="Vietnamese">Tiếng Việt</option>
+          <option value="Japanese">日本語</option>
+          <option value="Simplified Chinese">中文(简体)</option>
+        </select>
+      </div>
+      <div class="row">
+        <div><label for="sendLanguage" data-i18n="sendLanguage">보낼 언어</label><small data-i18n="sendHint"></small></div>
+        <select id="sendLanguage">
           <option value="Korean">한국어</option>
           <option value="English">English</option>
           <option value="Vietnamese">Tiếng Việt</option>
@@ -137,6 +149,13 @@
         <div class="status">
           <button type="button" id="copyShortcut" class="shortcut"></button>
           <button type="button" class="reset" data-for="copyShortcut" data-i18n-label="reset">↺</button>
+        </div>
+      </div>
+      <div class="row">
+        <span data-i18n="pageShortcut">마우스 아래 본문 가져오기</span>
+        <div class="status">
+          <button type="button" id="pageShortcut" class="shortcut"></button>
+          <button type="button" class="reset" data-for="pageShortcut" data-i18n-label="reset">↺</button>
         </div>
       </div>
     </div>

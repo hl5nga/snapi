@@ -10,6 +10,8 @@
 :root[data-theme="light"] { color-scheme: light; --bg: #ffffff; --fg: #1d1d1f; --card: #f9f9f9; --side: #f0f0f2; --line: #e3e3e6; --control: #ffffff; --control-line: #d1d1d6; --accent: #007aff; --muted: #6e6e73; }
 :root[data-theme="dark"] { color-scheme: dark; --bg: #1e1e1e; --fg: #f2f2f7; --card: #2a2a2c; --side: #27272a; --line: #3a3a3c; --control: #5a5a5e; --control-line: #636366; --accent: #0a84ff; --muted: #98989d; }
 :root[data-theme="purple"] { color-scheme: dark; --bg: linear-gradient(160deg, #2c1560, #0a0514) fixed; --fg: #f4f1ff; --card: rgba(255,255,255,.07); --side: rgba(255,255,255,.06); --line: rgba(255,255,255,.14); --control: rgba(255,255,255,.16); --control-line: rgba(255,255,255,.22); --accent: #8b5cf6; --muted: #b4abd0; }
+:root[data-theme="metallic"] { color-scheme: light; --bg: linear-gradient(155deg, #f4f5f7 0%, #cfd3d9 38%, #eceef1 62%, #c3c8cf 100%) fixed; --fg: #1b1f25; --card: rgba(255,255,255,.55); --side: rgba(255,255,255,.35); --line: rgba(60,68,80,.2); --control: linear-gradient(180deg, #ffffff, #dde1e6); --control-line: #9aa1ab; --accent: #46607c; --muted: #474e58; }
+:root[data-theme="royalblue"] { color-scheme: dark; --bg: linear-gradient(160deg, #2346b8, #0d1a55) fixed; --fg: #ffffff; --card: rgba(255,255,255,.09); --side: rgba(255,255,255,.08); --line: rgba(255,255,255,.18); --control: rgba(255,255,255,.17); --control-line: rgba(255,255,255,.28); --accent: #2f6bff; --muted: #c9d4f7; }
 
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; }
@@ -59,7 +61,7 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .range { display: flex; align-items: center; gap: 8px; width: 200px; flex: none; }
 .range input { flex: 1; min-width: 0; }
 .range output { min-width: 3em; text-align: right; }
-#message { min-height: 1.4em; }
+#message:empty { display: none; }
 .welcome { padding: 10px 12px; }
 .welcome h3 { margin: 0 0 4px; font-size: 13px; }
 .welcome ol { margin: 0 0 8px; padding-left: 18px; }
@@ -78,12 +80,29 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; border-top: 1px solid var(--line); padding-top: 10px; }
 
 .reset { border: 0; background: none; box-shadow: none; padding: 2px 4px; }
-:root[data-theme="dark"] input:not([type="checkbox"], [type="range"]), :root[data-theme="purple"] input:not([type="checkbox"], [type="range"]) { background: rgba(255,255,255,.06); }
+:root[data-theme="dark"] input:not([type="checkbox"], [type="range"]), :root[data-theme="purple"] input:not([type="checkbox"], [type="range"]), :root[data-theme="royalblue"] input:not([type="checkbox"], [type="range"]) { background: rgba(255,255,255,.06); }
 @media (prefers-color-scheme: dark) { :root[data-theme="system"] input:not([type="checkbox"], [type="range"]) { background: rgba(255,255,255,.06); } }
 #translation.error { font-size: 13px; }
 #translation.error::first-line { font-weight: 600; }
 
 #preview { white-space: pre; overflow-x: auto; tab-size: 14; font-size: 12px; border-top: 1px solid var(--line); padding-top: 10px; color: var(--muted); }
+
+.tools { display: flex; gap: 8px; flex-wrap: wrap; }
+/* 요약·할 일·번역: 결과 아래의 별도 칸 */
+#extra { flex: 0 1 auto; min-height: 160px; display: flex; flex-direction: column; background: var(--card); border: .5px solid var(--line); border-radius: 10px; }
+.extra-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 5px 6px 5px 10px; border-bottom: 1px solid var(--line); }
+.extra-head small { color: var(--muted); font-weight: 600; }
+.extra-scroll { flex: 1; min-height: 0; overflow: auto; user-select: text; cursor: auto; }
+#extraText { white-space: pre-wrap; padding: 8px 10px; }
+
+/* 결과 창의 버튼은 누를 곳이 분명하게 */
+.panel button:not(.plain) { min-height: 28px; padding: 4px 14px; border-radius: 7px; font-weight: 500; border: 1px solid var(--control-line); }
+.panel button.primary:not(.plain) { border-color: transparent; }
+.panel button:not(.plain):hover:not(:disabled) { filter: brightness(1.08); }
+.panel select { min-height: 28px; }
+.extra-head button { flex: none; }
+.bar { flex-wrap: wrap; }
+.panel .text { flex: 1 1 auto; min-height: 56px; }
 
 /* 로딩 */
 #content.loading { align-items: center; text-align: center; padding-top: 12px; }

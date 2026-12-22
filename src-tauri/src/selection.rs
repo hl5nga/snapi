@@ -2,7 +2,45 @@
 //! 1) 접근성 API (클립보드를 건드리지 않음) 2) 안 되면 ⌘C 후 클립보드 복원.
 
 #[cfg(target_os = "macos")]
-pub use mac::{ensure_permission, has_permission, read};
+pub use mac::{copy_text, ensure_permission, has_permission, origin, read, replace};
+
+/// 글을 선택했던 곳. editable 이 None 이면 알 수 없음.
+#[derive(Clone, Debug)]
+pub struct Origin {
+    pub pid: i32,
+    pub app: String, // 번들 ID
+    pub editable: Option<bool>,
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn origin() -> Option<Origin> {
+    None
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn replace(_: i32, _: &str, _: &str) -> bool {
+    false
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn copy_text(_: &str) {}
+
+/// 붙여 넣을 글은 원래 선택의 앞뒤 공백·줄바꿈을 그대로 둔다.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn keep_edges(original: &str, replacement: &str) -> String {
+    let start = original.len() - original.trim_start().len();
+    let end = original.trim_end().len();
+    format!("{}{}{}", &original[..start], replacement.trim(), &original[end.max(start)..])
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn replacement_keeps_surrounding_whitespace() {
+        assert_eq!(super::keep_edges("  안녕\n", "Hi"), "  Hi\n");
+        assert_eq!(super::keep_edges("안녕", " Hi "), "Hi");
+    }
+}
 
 #[cfg(not(target_os = "macos"))]
 pub fn ensure_permission() -> bool {
@@ -33,13 +71,14 @@ mod mac {
     };
     use objc2::{rc::Retained, runtime::ProtocolObject};
     use objc2_app_kit::{
-        NSPasteboard, NSPasteboardItem, NSPasteboardTypeFileURL, NSPasteboardTypeString,
+        NSApplicationActivationOptions, NSRunningApplication, NSWorkspace, NSPasteboard, NSPasteboardItem, NSPasteboardTypeFileURL, NSPasteboardTypeString,
         NSPasteboardWriting,
     };
-    use objc2_foundation::NSArray;
+    use objc2_foundation::{NSArray, NSString};
     use std::{thread::sleep, time::Duration};
 
     const KEY_C: u16 = 8;
+    const KEY_V: u16 = 9;
 
     #[link(name = "ApplicationServices", kind = "framework")]
     extern "C" {
@@ -53,6 +92,11 @@ mod mac {
             value: *mut CFTypeRef,
         ) -> i32;
         fn CGEventSourceFlagsState(state: i32) -> u64;
+        fn AXUIElementIsAttributeSettable(
+            element: CFTypeRef,
+            attribute: CFStringRef,
+            settable: *mut u8,
+        ) -> i32;
     }
 
     pub fn ensure_permission() -> bool {
@@ -70,6 +114,77 @@ mod mac {
 
     pub fn read() -> Option<String> {
         non_blank(via_accessibility()).or_else(|| non_blank(via_copy()))
+    }
+
+    fn front() -> Option<(i32, String)> {
+        let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
+        let bundle = app.bundleIdentifier().map(|b| b.to_string()).unwrap_or_default();
+        Some((app.processIdentifier(), bundle))
+    }
+
+    /// 지금 앞에 있는 앱. Snapi 자신이면 None.
+    pub fn origin() -> Option<super::Origin> {
+        let (pid, app) = front()?;
+        (pid != std::process::id() as i32).then(|| super::Origin { pid, app, editable: editable() })
+    }
+
+    /// 초점이 있는 곳이 글을 고칠 수 있는 곳인지. 앱이 알려주지 않으면 None.
+    fn editable() -> Option<bool> {
+        let system = unsafe { CFType::wrap_under_create_rule(AXUIElementCreateSystemWide()) };
+        let focused = attribute(system.as_CFTypeRef(), "AXFocusedUIElement")?;
+        let role = attribute(focused.as_CFTypeRef(), "AXRole")?.downcast::<CFString>()?.to_string();
+        let settable = |name: &str| {
+            let name = CFString::new(name);
+            let mut value = 0u8;
+            let error = unsafe {
+                AXUIElementIsAttributeSettable(focused.as_CFTypeRef(), name.as_concrete_TypeRef(), &mut value)
+            };
+            error == 0 && value != 0
+        };
+        match role.as_str() {
+            "AXTextField" | "AXTextArea" | "AXComboBox" => {
+                Some(settable("AXValue") || settable("AXSelectedText"))
+            }
+            "AXStaticText" | "AXWebArea" => Some(false),
+            _ => None,
+        }
+    }
+
+    /// 원래 앱을 앞으로 가져와, 선택이 그대로일 때만 붙여 넣는다. Enter 는 누르지 않는다.
+    pub fn replace(pid: i32, original: &str, replacement: &str) -> bool {
+        let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) else {
+            return false;
+        };
+        #[allow(deprecated)]
+        app.activateWithOptions(NSApplicationActivationOptions::ActivateIgnoringOtherApps);
+        let in_front = || front().is_some_and(|(front, _)| front == pid);
+        for _ in 0..50 {
+            if in_front() {
+                break;
+            }
+            sleep(Duration::from_millis(20));
+        }
+        sleep(Duration::from_millis(150)); // 앱이 선택 상태를 되살릴 시간
+        if !in_front() || read().as_deref() != Some(original) {
+            return false;
+        }
+
+        let pasteboard = NSPasteboard::generalPasteboard();
+        let saved = backup(&pasteboard);
+        copy_text(&super::keep_edges(original, replacement));
+        let ours = pasteboard.changeCount();
+        let pasted = in_front() && press_command(KEY_V).is_some();
+        sleep(Duration::from_millis(500)); // 앱이 클립보드를 읽은 뒤에 되돌린다
+        if pasted && pasteboard.changeCount() == ours {
+            restore(&pasteboard, saved);
+        }
+        pasted
+    }
+
+    pub fn copy_text(text: &str) {
+        let pasteboard = NSPasteboard::generalPasteboard();
+        pasteboard.clearContents();
+        unsafe { pasteboard.setString_forType(&NSString::from_str(text), NSPasteboardTypeString) };
     }
 
     fn non_blank(text: Option<String>) -> Option<String> {
@@ -94,24 +209,13 @@ mod mac {
 
     /// Chrome, Electron 앱 등 접근성 API 로 읽히지 않는 앱을 위한 방법.
     fn via_copy() -> Option<String> {
-        // 단축키의 ⌥⇧ 에서 손을 뗄 때까지 잠시 기다린다 (최대 1초).
-        let modifiers = (CGEventFlags::CGEventFlagShift
-            | CGEventFlags::CGEventFlagControl
-            | CGEventFlags::CGEventFlagAlternate
-            | CGEventFlags::CGEventFlagCommand)
-            .bits();
-        for _ in 0..50 {
-            if unsafe { CGEventSourceFlagsState(0) } & modifiers == 0 {
-                break;
-            }
-            sleep(Duration::from_millis(20));
-        }
+        wait_for_modifiers();
 
         let pasteboard = NSPasteboard::generalPasteboard();
         let saved = backup(&pasteboard);
         let before = pasteboard.changeCount();
 
-        press_command_c()?;
+        press_command(KEY_C)?;
         for _ in 0..30 {
             if pasteboard.changeCount() != before {
                 break;
@@ -136,10 +240,26 @@ mod mac {
         text
     }
 
-    fn press_command_c() -> Option<()> {
+    /// 단축키의 ⌥⇧⌘ 에서 손을 뗄 때까지 잠시 기다린다 (최대 1초).
+    fn wait_for_modifiers() {
+        let modifiers = (CGEventFlags::CGEventFlagShift
+            | CGEventFlags::CGEventFlagControl
+            | CGEventFlags::CGEventFlagAlternate
+            | CGEventFlags::CGEventFlagCommand)
+            .bits();
+        for _ in 0..50 {
+            if unsafe { CGEventSourceFlagsState(0) } & modifiers == 0 {
+                break;
+            }
+            sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn press_command(key: u16) -> Option<()> {
+        wait_for_modifiers();
         let source = CGEventSource::new(CGEventSourceStateID::Private).ok()?;
         for down in [true, false] {
-            let event = CGEvent::new_keyboard_event(source.clone(), KEY_C, down).ok()?;
+            let event = CGEvent::new_keyboard_event(source.clone(), key, down).ok()?;
             event.set_flags(CGEventFlags::CGEventFlagCommand);
             event.post(CGEventTapLocation::HID);
         }

@@ -10,7 +10,7 @@
       {
         "label": "main", "url": "index.html", "title": "번역",
         "width": 420, "height": 220, "visible": false,
-        "alwaysOnTop": true, "resizable": false, "minimizable": false, "maximizable": false, "visibleOnAllWorkspaces": true
+        "alwaysOnTop": true, "acceptFirstMouse": true, "resizable": false, "minimizable": false, "maximizable": false, "visibleOnAllWorkspaces": true
       },
       {
         "label": "settings", "url": "settings.html", "title": "Snapi 설정",

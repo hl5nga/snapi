@@ -9,6 +9,8 @@ pub enum Theme {
     Light,
     Dark,
     Purple,
+    Metallic,
+    RoyalBlue,
 }
 
 /// 글자를 읽을 수 있게 결과 창 불투명도는 이 값 아래로 내리지 않는다.
@@ -53,6 +55,8 @@ impl Provider {
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
     pub language: String,
+    pub send_language: String, // 내 번역 언어로 쓴 글을 번역할 때
+    pub send_languages: std::collections::BTreeMap<String, String>, // 앱(번들 ID)별로 마지막에 고른 것
     pub ui_language: UiLanguage,
     pub engine: Engine,
     pub theme: Theme,
@@ -65,12 +69,19 @@ pub struct Settings {
     pub text_shortcut: String,
     pub image_shortcut: String,
     pub copy_shortcut: String,
+    pub page_shortcut: String,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
             language: crate::i18n::system_translation_language().into(),
+            send_language: if crate::i18n::system_translation_language() == "English" {
+                "Korean".into()
+            } else {
+                "English".into()
+            },
+            send_languages: Default::default(),
             ui_language: UiLanguage::system(),
             engine: if crate::apple::available() {
                 Engine::Apple
@@ -87,6 +98,7 @@ impl Default for Settings {
             text_shortcut: "Alt+Shift+KeyT".into(),
             image_shortcut: "Alt+Shift+KeyI".into(),
             copy_shortcut: "Alt+Shift+KeyM".into(),
+            page_shortcut: "Alt+Shift+KeyH".into(),
         }
     }
 }

@@ -17,14 +17,32 @@
         <div id="original" hidden></div>
       </div>
     </div>
+    <section id="extra" hidden>
+      <div class="extra-head">
+        <small id="extraTitle"></small>
+        <button type="button" id="extraCopy" hidden></button>
+      </div>
+      <div class="extra-scroll">
+        <div id="extraText"></div>
+      </div>
+    </section>
     <div class="actions" id="actions" hidden>
       <button id="restart" data-i18n="restart">앱 다시 실행</button>
       <button id="retry" data-i18n="retry">다시 시도</button>
       <button id="captureArea" class="primary" hidden></button>
       <button id="openSettings" class="primary">시스템 설정 열기</button>
     </div>
+    <div class="tools" id="tools" hidden>
+      <button type="button" id="wider" data-i18n="wider">넓게</button>
+      <button type="button" id="narrower" data-i18n="narrower">좁게</button>
+      <button type="button" id="copyNote" data-i18n="copy">복사</button>
+      <button type="button" id="translateNote" data-i18n="translate">번역</button>
+      <button type="button" id="summarize" data-i18n="summarize">결과 요약</button>
+      <button type="button" id="findTasks" data-i18n="findTasks">할 일 뽑기</button>
+    </div>
     <div class="bar" id="bar" hidden>
       <small id="engineName"></small>
+      <select id="engine" hidden></select>
       <div class="status">
         <select id="target">
           <option value="Korean">한국어</option>
@@ -33,7 +51,8 @@
           <option value="Japanese">日本語</option>
           <option value="Simplified Chinese">中文(简体)</option>
         </select>
-        <button id="copy" class="primary"></button>
+        <button id="copy"></button>
+        <button id="replace" class="primary" data-i18n="replace" title="⌘↩" hidden>교체하기</button>
       </div>
     </div>
   </div>

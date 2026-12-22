@@ -99,7 +99,7 @@ async function load() {
   view = await invoke("get_settings");
   const s = view.settings;
   models = { claude: s.claudeModel, gemini: s.geminiModel, chatgpt: s.openaiModel };
-  for (const id of ["language", "theme", "resultOpacity", "uiLanguage", "engine", "provider", "chatgptAuth", "textShortcut", "imageShortcut", "copyShortcut"]) $(id).value = s[id];
+  for (const id of ["language", "theme", "resultOpacity", "uiLanguage", "engine", "provider", "chatgptAuth", "sendLanguage", "textShortcut", "imageShortcut", "copyShortcut", "pageShortcut"]) $(id).value = s[id];
   $("autostart").checked = view.autostart;
   $("engine").querySelector('[value="apple"]').disabled = !view.appleAvailable;
   applyTheme(s.theme);
@@ -126,9 +126,11 @@ function save(apiKey = "") {
     geminiModel: models.gemini,
     openaiModel: models.chatgpt,
     chatgptAuth: $("chatgptAuth").value,
+    sendLanguage: $("sendLanguage").value,
     textShortcut: $("textShortcut").value,
     imageShortcut: $("imageShortcut").value,
     copyShortcut: $("copyShortcut").value,
+    pageShortcut: $("pageShortcut").value,
   };
   const autostart = $("autostart").checked;
   saving = saving.then(async () => {
@@ -196,7 +198,7 @@ for (const [button, pane] of [["packOpen", "language"], ["accessOpen", "accessib
 }
 
 // 단축키: 저장 값은 "Alt+Shift+KeyT", 화면에는 "⌥⇧T"
-const DEFAULTS = { textShortcut: "Alt+Shift+KeyT", imageShortcut: "Alt+Shift+KeyI", copyShortcut: "Alt+Shift+KeyM" };
+const DEFAULTS = { textShortcut: "Alt+Shift+KeyT", imageShortcut: "Alt+Shift+KeyI", copyShortcut: "Alt+Shift+KeyM", pageShortcut: "Alt+Shift+KeyH" };
 const MODIFIERS = [["Control", "⌃"], ["Alt", "⌥"], ["Shift", "⇧"], ["Super", "⌘"]];
 const KEYS = {
   Space: "Space", Enter: "↩", Backspace: "⌫", Delete: "⌦", Tab: "⇥",
@@ -311,3 +313,8 @@ listen("notice", showNotice);
 
 selectPane("general");
 load().then(showNotice);
+
+// 창 높이는 지금 화면의 내용만큼만 쓴다.
+new ResizeObserver(() => {
+  invoke("fit_settings", { height: document.querySelector(".toolbar").offsetHeight + $("form").offsetHeight });
+}).observe($("form"));
