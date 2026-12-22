@@ -38,6 +38,7 @@ small { display: block; font-size: 11px; color: var(--muted); }
 .icon { display: grid; place-items: center; width: 20px; height: 20px; flex: none; border-radius: 5px; }
 .icon[data-tint="gray"] { background: #8e8e93; }
 .icon[data-tint="blue"] { background: #007aff; }
+.icon[data-tint="orange"] { background: #ff9500; }
 .icon[data-tint="graphite"] { background: #636366; }
 .icon[data-tint="green"] { background: #34c759; }
 .icon svg { width: 80%; height: 80%; }
@@ -57,6 +58,9 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .row > label, .row > span { min-width: 0; }
 .status { display: flex; align-items: center; gap: 8px; flex: none; }
 .row input:not([type="checkbox"], [type="range"]) { width: 200px; }
+.row.term { gap: 8px; }
+.row.term input { flex: 1; width: 0; min-width: 0; }
+.row.term select { width: 112px; flex: none; }
 .shortcut { min-width: 100px; }
 .range { display: flex; align-items: center; gap: 8px; width: 200px; flex: none; }
 .range input { flex: 1; min-width: 0; }
@@ -70,6 +74,14 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .panel { padding: 16px; }
 .result { display: flex; flex-direction: column; height: calc(100vh - 32px); gap: 10px; }
 .text { flex: 1; min-height: 0; overflow: auto; user-select: text; cursor: auto; }
+/* 창 폭: 글의 첫 줄이 버튼을 비켜 흐른다 */
+.widths { position: absolute; top: 0; right: 0; z-index: 1; display: flex; border: 1px solid var(--control-line); border-radius: 7px; overflow: hidden; }
+.panel .widths button:not(.plain) { display: grid; place-items: center; width: 30px; min-height: 22px; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; color: var(--muted); }
+.panel .widths button + button:not(.plain) { border-left: 1px solid var(--control-line); }
+.panel .widths button[aria-pressed="true"]:not(.plain) { background: var(--accent); color: #fff; }
+.widths button:focus-visible { outline-offset: -3px; }
+.widths svg { width: 20px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.5; }
+#content:not(.loading) #translation::before { content: ""; float: right; width: 104px; height: 26px; }
 #content { display: flex; flex-direction: column; gap: 10px; }
 #translation, #original { white-space: pre-wrap; }
 #translation { font-size: 15px; line-height: 1.5; }
@@ -99,10 +111,16 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .tools { display: flex; gap: 8px; flex-wrap: wrap; }
 /* 요약·할 일·번역: 결과 아래의 별도 칸 */
 #extra { flex: 0 1 auto; min-height: 160px; display: flex; flex-direction: column; background: var(--card); border: .5px solid var(--line); border-radius: 10px; }
-.extra-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 5px 6px 5px 10px; border-bottom: 1px solid var(--line); }
+.extra-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; padding: 5px 6px 5px 10px; border-bottom: 1px solid var(--line); }
 .extra-head small { color: var(--muted); font-weight: 600; }
 .extra-scroll { flex: 1; min-height: 0; overflow: auto; user-select: text; cursor: auto; }
 #extraText { white-space: pre-wrap; padding: 8px 10px; }
+#todos { list-style: none; margin: 0; padding: 8px 10px; display: flex; flex-direction: column; gap: 10px; }
+#todos label { display: flex; align-items: flex-start; gap: 8px; }
+#todos input { flex: none; margin: 2px 0 0; }
+#todos label > div { min-width: 0; overflow-wrap: anywhere; }
+.todo-notes { font-size: 12px; font-weight: 500; }
+.todo-actions { display: flex; flex-wrap: wrap; gap: 8px; padding: 6px 10px 8px; border-top: 1px solid var(--line); }
 
 /* 결과 창의 버튼은 누를 곳이 분명하게 */
 .panel button:not(.plain) { min-height: 28px; padding: 4px 14px; border-radius: 7px; font-weight: 500; border: 1px solid var(--control-line); }
@@ -111,7 +129,7 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .panel select { min-height: 28px; }
 .extra-head button { flex: none; }
 .bar { flex-wrap: wrap; }
-.panel .text { flex: 1 1 auto; min-height: 56px; }
+.panel .text { position: relative; flex: 1 1 auto; min-height: 56px; }
 
 /* 단축키 표시 */
 .panel [data-key]::after { content: attr(data-key); margin-left: 6px; font-size: 11px; font-weight: 400; opacity: .55; }

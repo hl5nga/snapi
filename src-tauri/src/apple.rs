@@ -152,6 +152,60 @@ pub fn codes(_: &[u8]) -> Vec<crate::codes::Code> {
     Vec::new()
 }
 
+/// 기기 내 모델의 상태
+#[cfg(target_os = "macos")]
+pub fn model_status() -> &'static str {
+    extern "C" {
+        fn st_apple_model_status() -> i32;
+    }
+    match unsafe { st_apple_model_status() } {
+        0 => "ready",
+        1 => "off",
+        2 => "preparing",
+        _ => "unsupported",
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn model_status() -> &'static str {
+    "unsupported"
+}
+
+/// 기기 내 모델에 글을 맡긴다. `structured` 면 할 일 목록 JSON 이 온다.
+#[cfg(target_os = "macos")]
+pub fn respond(system: &str, text: &str, structured: bool) -> Result<String, String> {
+    use std::ffi::{c_char, CStr, CString};
+
+    extern "C" {
+        fn st_apple_respond(
+            system: *const c_char,
+            text: *const u8,
+            length: isize,
+            structured: bool,
+            ui: *const c_char,
+        ) -> *mut c_char;
+        fn st_apple_free(pointer: *mut c_char);
+    }
+
+    let system = CString::new(system.replace('\0', "")).map_err(|e| e.to_string())?;
+    let ui = CString::new(i18n::current().code()).map_err(|e| e.to_string())?;
+    let reply = unsafe {
+        let pointer = st_apple_respond(system.as_ptr(), text.as_ptr(), text.len() as isize, structured, ui.as_ptr());
+        if pointer.is_null() {
+            return Err("FoundationModels".into());
+        }
+        let reply = CStr::from_ptr(pointer).to_string_lossy().into_owned();
+        st_apple_free(pointer);
+        reply
+    };
+    parse_reply(&reply).map(|t| t.translation).map_err(|e| e.message)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn respond(_: &str, _: &str, _: bool) -> Result<String, String> {
+    Err("macOS only".into())
+}
+
 /// Apple 번역을 쓸 수 있는 macOS 인지.
 pub fn available() -> bool {
     #[cfg(target_os = "macos")]
@@ -248,6 +302,29 @@ mod tests {
         assert_eq!(e.unwrap_err().fix, Some(crate::translator::Fix::Language));
         let e = parse_reply(r#"{"error":"실패"}"#);
         assert_eq!(e, Err("실패".to_string().into()));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn todo_schema_is_accepted() {
+        extern "C" {
+            fn st_apple_schema_ok() -> bool;
+        }
+        assert!(unsafe { st_apple_schema_ok() });
+    }
+
+    /// 기기 내 모델이 준비된 Mac 에서: cargo test on_device_model -- --ignored --nocapture
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore]
+    fn on_device_model() {
+        use crate::translator::{task_prompt, Task};
+        println!("{}", model_status());
+        let text = "Minh: please send the sales report by Friday. An: I will book the room tomorrow at 3 PM.";
+        for task in [Task::Summary, Task::Tasks] {
+            let system = task_prompt(task, "Korean", "2026-12-22", "");
+            println!("{:?}", crate::local::analyze(task, text, &system, || true));
+        }
     }
 
     /// 실제 Apple 번역과 OCR 을 호출한다. 메인 루프와 언어팩이 필요해 기본 실행에서는 뺀다.

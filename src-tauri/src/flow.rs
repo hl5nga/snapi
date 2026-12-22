@@ -65,7 +65,7 @@ pub fn begin(state: &AppState) -> u64 {
     id
 }
 
-fn is_current(app: &AppHandle, id: u64) -> bool {
+pub fn is_current(app: &AppHandle, id: u64) -> bool {
     app.state::<AppState>().request.load(Ordering::SeqCst) == id
 }
 
@@ -325,7 +325,7 @@ pub async fn translate_below(app: &AppHandle, text: String, settings: Settings, 
     if !is_current(app, id) {
         return Err(String::new());
     }
-    Ok(Extra { text: result.translation, engine: settings.engine_name(), truncated: result.truncated, tone: Some(tone) })
+    Ok(Extra { text: result.translation, engine: settings.engine_name(), truncated: result.truncated, tone: Some(tone), target: settings.language, todos: None })
 }
 
 #[cfg(test)]

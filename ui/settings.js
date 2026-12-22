@@ -95,8 +95,47 @@ function translatePage(code) {
   }
   showProvider();
   for (const input of document.querySelectorAll(".shortcut")) showShortcut(input);
+  showTerms();
   refreshStatus();
 }
+
+// 용어집. 두 칸을 모두 채운 줄만 저장한다.
+const MOST_TERMS = 200;
+let terms = [];
+const filledTerms = () => terms.filter((term) => term.from.trim() && term.to.trim());
+
+function showTerms() {
+  $("terms").replaceChildren(...terms.map((term, index) => {
+    const row = document.createElement("div");
+    row.className = "row term";
+    const field = (name, label) => {
+      const input = Object.assign(document.createElement("input"), { value: term[name], placeholder: t(label), maxLength: 100, spellcheck: false });
+      input.setAttribute("aria-label", `${t(label)} ${index + 1}`);
+      input.addEventListener("input", () => { term[name] = input.value; });
+      input.addEventListener("change", () => save());
+      return input;
+    };
+    const arrow = Object.assign(document.createElement("span"), { textContent: "→" });
+    arrow.setAttribute("aria-hidden", "true");
+    const select = document.createElement("select");
+    select.append(new Option(t("allLanguages"), ""), ...[...$("language").options].map((o) => new Option(o.text, o.value)));
+    select.value = term.language;
+    select.setAttribute("aria-label", `${t("language")} ${index + 1}`);
+    select.addEventListener("change", () => { term.language = select.value; save(); });
+    const remove = Object.assign(document.createElement("button"), { type: "button", className: "reset", textContent: "✕", title: t("delete") });
+    remove.setAttribute("aria-label", `${t("delete")} ${index + 1}`);
+    remove.addEventListener("click", () => { terms.splice(index, 1); showTerms(); save(); });
+    row.append(field("from", "termFrom"), arrow, field("to", "termTo"), select, remove);
+    return row;
+  }));
+  $("terms").hidden = !terms.length;
+  $("addTerm").disabled = terms.length >= MOST_TERMS;
+}
+$("addTerm").addEventListener("click", () => {
+  terms.push({ from: "", to: "", language: "" });
+  showTerms();
+  $("terms").lastChild.querySelector("input").focus();
+});
 
 function showOpacity() {
   $("opacityValue").textContent = `${$("resultOpacity").value}%`;
@@ -124,6 +163,7 @@ async function load() {
   $("welcome3").dataset.i18n = mac ? "welcome3" : "welcome3Win";
   showOpacity();
   showEngine();
+  terms = s.glossary ?? [];
   translatePage(s.uiLanguage);
   showTitle();
 }
@@ -144,6 +184,7 @@ function save(apiKey = "") {
     chatgptAuth: $("chatgptAuth").value,
     sendLanguage: $("sendLanguage").value,
     tone: $("tone").value,
+    glossary: filledTerms(),
     textShortcut: $("textShortcut").value,
     imageShortcut: $("imageShortcut").value,
     copyShortcut: $("copyShortcut").value,
@@ -201,6 +242,8 @@ async function refreshStatus() {
   const target = language.options[language.selectedIndex].text;
   $("packLabel").textContent = `${t("pack")}: ${source} → ${target}`;
   $("packStatus").textContent = t({ installed: "packReady", needed: "needed", unsupported: "unsupported" }[status.pack]);
+  $("modelStatus").textContent = t({ ready: "modelReady", off: "modelOff", preparing: "modelPreparing" }[status.model] ?? "unsupported");
+  $("modelOpen").hidden = !["off", "preparing"].includes(status.model);
   $("packOpen").hidden = status.pack !== "needed" || $("engine").value === "ai";
   for (const [name, ok] of [["access", status.accessibility], ["screen", status.screen]]) {
     $(`${name}Status`).textContent = t(ok ? "allowed" : "needed");
@@ -210,7 +253,7 @@ async function refreshStatus() {
 window.addEventListener("focus", refreshStatus);
 $("language").addEventListener("change", refreshStatus);
 $("engine").addEventListener("change", refreshStatus);
-for (const [button, pane] of [["packOpen", "language"], ["accessOpen", "accessibility"], ["screenOpen", "screen"]]) {
+for (const [button, pane] of [["packOpen", "language"], ["modelOpen", "intelligence"], ["accessOpen", "accessibility"], ["screenOpen", "screen"]]) {
   $(button).addEventListener("click", () => invoke("open_system_settings", { pane }));
 }
 

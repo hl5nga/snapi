@@ -1,6 +1,7 @@
 // 화면 문구. HTML 의 data-i18n 값이 여기의 키다.
 const STRINGS = {
   ko: {
+    groupGlossary: "용어집", windowWidth: "창 폭", width_normal: "기본", width_wide: "넓게", width_extra: "아주 넓게", windowWider: "창 넓게", windowNarrower: "창 좁게", windowNormal: "창 기본 폭", speak: "듣기", stop: "멈춤", noVoice: "이 언어의 음성이 없습니다", onDevice: "기기에서 처리", chooseEngine: "AI 선택", taskEngine: "요약·할 일에 쓸 AI", copyTable: "표로 복사", saveCalendar: "캘린더 파일 저장", noDue: "기한이 있는 할 일을 고르세요", noTodos: "할 일을 찾지 못했습니다", listenExtra: "아래 칸 듣기", localModel: "기기 내 요약·할 일", localHint: "Apple Intelligence가 준비되면 키 없이 이 Mac에서 처리합니다", modelReady: "✓ 준비됨", modelOff: "Apple Intelligence 꺼짐", modelPreparing: "macOS가 모델을 준비하는 중", desc_glossary: "늘 같은 말로 옮길 용어입니다.", glossaryHint: "이름, 제품명, 회사 용어를 늘 같은 말로 옮깁니다. AI 모델에만 적용되고 Apple 번역에는 적용되지 않습니다. 글에 나온 용어는 글과 함께 그 AI로 전송됩니다.", addTerm: "용어 추가", termFrom: "원문 용어", termTo: "번역 용어", allLanguages: "모든 언어",
     groupTranslate: "번역", groupShortcuts: "단축키", groupPermissions: "권한", groupGeneral: "일반",
     language: "번역 언어", uiLanguage: "화면 언어", engine: "번역 엔진",
     engineApple: "Apple 내장 (기기에서)", engineAi: "AI 모델", appleNote: "인터넷 없이 이 Mac에서 번역합니다",
@@ -19,6 +20,7 @@ const STRINGS = {
     openSettings: "설정 열기",
   },
   en: {
+    groupGlossary: "Glossary", windowWidth: "Window width", width_normal: "Normal", width_wide: "Wider", width_extra: "Extra wider", windowWider: "Wider window", windowNarrower: "Narrower window", windowNormal: "Normal window width", speak: "Listen", stop: "Stop", noVoice: "No voice for this language", onDevice: "On device", chooseEngine: "Choose AI", taskEngine: "AI for summaries and tasks", copyTable: "Copy as Table", saveCalendar: "Save Calendar File", noDue: "Select a task with a due date", noTodos: "No tasks found", listenExtra: "Listen to lower pane", localModel: "On-device summaries and tasks", localHint: "Runs on this Mac without a key once Apple Intelligence is ready", modelReady: "✓ Ready", modelOff: "Apple Intelligence is off", modelPreparing: "macOS is preparing the model", desc_glossary: "Terms that are always translated the same way.", glossaryHint: "Names, products and company terms are always translated the same way. Applies to AI models, not Apple Translation. Terms found in your text are sent to that AI with it.", addTerm: "Add Term", termFrom: "Original term", termTo: "Translation", allLanguages: "All languages",
     groupTranslate: "Translation", groupShortcuts: "Shortcuts", groupPermissions: "Permissions", groupGeneral: "General",
     language: "Translate to", uiLanguage: "Display language", engine: "Translation engine",
     engineApple: "Apple built-in (on device)", engineAi: "AI model", appleNote: "Translates on this Mac, no internet needed",
@@ -37,6 +39,7 @@ const STRINGS = {
     openSettings: "Open Settings",
   },
   vi: {
+    groupGlossary: "Thuật ngữ", windowWidth: "Độ rộng cửa sổ", width_normal: "Bình thường", width_wide: "Rộng", width_extra: "Rất rộng", windowWider: "Cửa sổ rộng hơn", windowNarrower: "Cửa sổ hẹp hơn", windowNormal: "Độ rộng bình thường", speak: "Nghe", stop: "Dừng", noVoice: "Không có giọng đọc cho ngôn ngữ này", onDevice: "Trên máy", chooseEngine: "Chọn AI", taskEngine: "AI để tóm tắt và tìm việc", copyTable: "Sao chép dạng bảng", saveCalendar: "Lưu tệp lịch", noDue: "Hãy chọn việc có hạn", noTodos: "Không tìm thấy việc cần làm", listenExtra: "Nghe ô bên dưới", localModel: "Tóm tắt và tìm việc trên máy", localHint: "Chạy trên máy Mac này mà không cần khóa khi Apple Intelligence sẵn sàng", modelReady: "✓ Sẵn sàng", modelOff: "Apple Intelligence đang tắt", modelPreparing: "macOS đang chuẩn bị mô hình", desc_glossary: "Các thuật ngữ luôn được dịch giống nhau.", glossaryHint: "Tên riêng, sản phẩm và thuật ngữ công ty luôn được dịch giống nhau. Áp dụng cho mô hình AI, không áp dụng cho Apple. Thuật ngữ có trong văn bản được gửi đến AI đó cùng văn bản.", addTerm: "Thêm thuật ngữ", termFrom: "Từ gốc", termTo: "Bản dịch", allLanguages: "Mọi ngôn ngữ",
     groupTranslate: "Dịch", groupShortcuts: "Phím tắt", groupPermissions: "Quyền", groupGeneral: "Cài đặt chung",
     language: "Dịch sang", uiLanguage: "Ngôn ngữ hiển thị", engine: "Công cụ dịch",
     engineApple: "Apple tích hợp (trên máy)", engineAi: "Mô hình AI", appleNote: "Dịch ngay trên máy, không cần internet",
@@ -75,12 +78,12 @@ function applyLanguage(code) {
 
 // 결과 창 단축키. 창의 안내와 설정의 단축키 화면이 같이 쓴다. [키, 문구, ⌘ 없이 누르는지]
 const GUIDE = [
-  ["guideResult", [["KeyC", "copy"], ["Enter", "replace"], ["Digit1", "summarize"], ["Digit2", "findTasks"], ["shift+KeyC", "guideExtra"], ["KeyO", "original"], ["KeyE", "engine"], ["KeyL", "language"], ["KeyI", "useImage"], ["BracketLeft", "older"], ["BracketRight", "newer"]]],
+  ["guideResult", [["KeyC", "copy"], ["Enter", "replace"], ["Digit1", "summarize"], ["Digit2", "findTasks"], ["shift+KeyC", "guideExtra"], ["KeyP", "speak"], ["shift+KeyP", "listenExtra"], ["KeyO", "original"], ["KeyE", "engine"], ["KeyL", "language"], ["KeyI", "useImage"], ["BracketLeft", "older"], ["BracketRight", "newer"]]],
   ["guideCopy", [["KeyC", "copy"], ["Digit3", "translate"], ["KeyN", "addMore"], ["KeyS", "saveExcel"], ["shift+KeyS", "saveCsv"], ["Backspace", "clearBasket"]]],
-  ["guideOther", [["BracketRight", "wider"], ["BracketLeft", "narrower"], ["KeyR", "retry"], ["Comma", "openSettings"], ["Slash", "keyGuide"], ["Esc", "keyClose", true]]],
+  ["guideOther", [["BracketRight", "wider"], ["BracketLeft", "narrower"], ["Equal", "windowWider"], ["Minus", "windowNarrower"], ["Digit0", "windowNormal"], ["KeyR", "retry"], ["Comma", "openSettings"], ["Slash", "keyGuide"], ["Esc", "keyClose", true]]],
 ];
 
-const KEY_NAMES = { Enter: ["↩", "Enter"], Backspace: ["⌫", "Backspace"], Comma: [",", ","], Slash: ["/", "/"], BracketLeft: ["[", "["], BracketRight: ["]", "]"] };
+const KEY_NAMES = { Equal: ["+", "+"], Minus: ["-", "-"], Enter: ["↩", "Enter"], Backspace: ["⌫", "Backspace"], Comma: [",", ","], Slash: ["/", "/"], BracketLeft: ["[", "["], BracketRight: ["]", "]"] };
 
 function keyLabel(spec, mac) {
   const parts = spec.split("+");

@@ -7,6 +7,11 @@
 <body class="panel">
   <div class="result">
     <div class="text">
+      <div class="widths" id="widths" role="group" data-i18n-label="windowWidth" hidden>
+        <button type="button" data-width="normal"><svg viewBox="0 0 20 12" aria-hidden="true"><rect x="7" y="1.5" width="6" height="9" rx="2"/></svg></button>
+        <button type="button" data-width="wide"><svg viewBox="0 0 20 12" aria-hidden="true"><rect x="4.5" y="1.5" width="11" height="9" rx="2"/></svg></button>
+        <button type="button" data-width="extra"><svg viewBox="0 0 20 12" aria-hidden="true"><rect x="1.5" y="1.5" width="17" height="9" rx="2"/></svg></button>
+      </div>
       <div id="content" aria-live="polite">
         <div id="spinner" aria-hidden="true" hidden></div>
         <div id="translation"></div>
@@ -24,12 +29,21 @@
       <div class="extra-head">
         <small id="extraTitle"></small>
         <div class="status">
+        <select id="extraEngine" data-i18n-label="taskEngine" hidden></select>
         <select id="extraTone" data-i18n-label="tone" hidden></select>
+        <button type="button" id="extraSpeak" data-shortcut="shift+KeyP" hidden></button>
         <button type="button" id="extraCopy" data-shortcut="shift+KeyC" hidden></button>
         </div>
       </div>
       <div class="extra-scroll">
-        <div id="extraText"></div>
+        <div id="extraBody">
+          <div id="extraText"></div>
+          <ul id="todos" hidden></ul>
+        </div>
+      </div>
+      <div class="todo-actions" id="todoActions" hidden>
+        <button type="button" id="todoTable" data-i18n="copyTable">표로 복사</button>
+        <button type="button" id="todoCalendar" data-i18n="saveCalendar">캘린더 파일 저장</button>
       </div>
     </section>
     <div class="actions" id="actions" hidden>
@@ -48,6 +62,7 @@
       <button type="button" id="translateNote" data-shortcut="Digit3" data-i18n="translate">번역</button>
       <button type="button" id="summarize" data-shortcut="Digit1" data-i18n="summarize">결과 요약</button>
       <button type="button" id="findTasks" data-shortcut="Digit2" data-i18n="findTasks">할 일 뽑기</button>
+      <button type="button" id="speak" data-shortcut="KeyP" hidden></button>
       <button type="button" id="useImage" data-shortcut="KeyI" data-i18n="useImage" hidden>이미지로 다시</button>
       <button type="button" id="addMore" data-shortcut="KeyN" data-i18n="addMore">더 담기</button>
       <button type="button" id="saveCsv" data-shortcut="shift+KeyS" data-i18n="saveCsv">CSV 저장</button>

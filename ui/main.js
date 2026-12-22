@@ -15,6 +15,7 @@ function render(next) {
   const failed = kind === "failure";
   const note = kind === "note";
   resetExtra();
+  stopSpeech();
   $("guide").hidden = true;
   $("content").removeAttribute("aria-busy");
   $("translation").textContent = ok ? value.translation : failed ? value.message : note ? value.summary : t("loading");
@@ -38,6 +39,7 @@ function render(next) {
   const tools = ok || (note && value.tools && value.preview);
   $("tools").hidden = !tools;
   $("useImage").hidden = !(ok && value.from_image);
+  $("speak").hidden = !(ok && canSpeak);
   $("translateNote").hidden = !note;
   $("copyNote").hidden = !note;
   $("copyNote").textContent = t("copy");
@@ -63,6 +65,7 @@ function render(next) {
   const loading = kind === "loading" || (note && value.tools && !value.preview);
   $("spinner").hidden = !loading;
   $("cancelHint").hidden = !loading;
+  $("widths").hidden = loading;
   $("content").classList.toggle("loading", loading);
   $("restart").hidden = !(failed && value.fix === "screen");
   fit();
@@ -286,6 +289,15 @@ function pressShortcut(e) {
     toggleGuide();
     return true;
   }
+  const step = { Equal: 1, NumpadAdd: 1, Minus: -1, NumpadSubtract: -1 }[e.code];
+  if (step) {
+    stepWidth(step);
+    return true;
+  }
+  if (e.code === "Digit0" || e.code === "Numpad0") {
+    setWidth("normal");
+    return true;
+  }
   if (e.code === "KeyE" && !e.shiftKey && !$("bar").hidden && !$("engine").hidden) {
     const select = $("engine");
     select.selectedIndex = (select.selectedIndex + 1) % select.options.length;
@@ -304,19 +316,49 @@ function pressShortcut(e) {
   return Boolean(button);
 }
 
+// 창 폭. 기본은 글의 양에 맞추고, 나머지는 고른 폭으로 고정한다. 다음에도 그대로 쓴다.
+const WIDTHS = { normal: 0, wide: 800, extra: 1080 };
+const WIDTH_NAMES = Object.keys(WIDTHS);
+let widthName = localStorage.getItem("windowWidth");
+if (!WIDTH_NAMES.includes(widthName)) widthName = "normal";
+
+function showWidths() {
+  for (const button of $("widths").children) {
+    const { width } = button.dataset;
+    const key = { normal: "Digit0", wide: "Equal", extra: "Equal" }[width];
+    const label = `${t("windowWidth")}: ${t(`width_${width}`)}`;
+    button.setAttribute("aria-pressed", String(width === widthName));
+    button.setAttribute("aria-label", label);
+    button.title = `${label} (${keyLabel(key, mac)})`;
+  }
+}
+
+function setWidth(name) {
+  widthName = name;
+  localStorage.setItem("windowWidth", name);
+  showWidths();
+  fit();
+}
+
+function stepWidth(step) {
+  const at = WIDTH_NAMES.indexOf(widthName) + step;
+  setWidth(WIDTH_NAMES[Math.max(0, Math.min(WIDTH_NAMES.length - 1, at))]);
+}
+for (const button of $("widths").children) button.addEventListener("click", () => setWidth(button.dataset.width));
+
 // 글이 많을수록 넓게, 높이는 내용에 맞춘다. 아래 칸은 따로 스크롤된다.
 function fit() {
   showKeys();
   const length = $("translation").textContent.length + $("preview").textContent.length;
-  const extra = $("extra").hidden ? 0 : $("extraText").textContent.length;
+  const extra = $("extra").hidden ? 0 : $("extraBody").textContent.length;
   const wideTable = !$("preview").hidden && !$("preview").classList.contains("prose") && $("preview").scrollWidth > $("preview").clientWidth;
   const most = Math.max(length, extra);
   const crowded = !$("bar").hidden && !$("tone").hidden; // 말투까지 한 줄에 들어가게
-  const width = wideTable || most > 1200 ? 640 : most > 400 || crowded ? 520 : 420;
+  const width = WIDTHS[widthName] || (wideTable || most > 1200 ? 640 : most > 400 || crowded ? 520 : 420);
 
   const foot = $("bar").hidden ? $("actions") : $("bar");
   const tools = $("tools").hidden ? 0 : $("tools").offsetHeight + 10;
-  const below = $("extra").hidden ? 0 : Math.max(160, $("extraText").offsetHeight + 52) + 10;
+  const below = $("extra").hidden ? 0 : Math.max(160, $("extraBody").offsetHeight + 52 + $("todoActions").offsetHeight) + 10;
   // 글 칸은 최소 높이(56px)보다 줄지 않는다.
   resize(width, Math.max(56, $("content").offsetHeight) + below + tools + foot.offsetHeight + 58 + ($("foot").offsetHeight ? $("foot").offsetHeight + 10 : 0));
 }
@@ -348,12 +390,137 @@ function resetExtra() {
   for (const id of ["translateNote", "summarize", "findTasks"]) $(id).disabled = false;
 }
 
+// 요약·할 일을 맡길 AI 를 바꾼다. 지금 것이 실패했을 때도 다른 것을 고를 수 있다.
+let lastTask = null;
+
+async function showTaskEngines(run, current) {
+  const engines = (await invoke("get_task_engines")) ?? [];
+  if (run !== extraRun) return;
+  const select = $("extraEngine");
+  select.replaceChildren(...engines.map((id) => new Option(ENGINES[id] ?? t("onDevice"), id)));
+  if (!engines.includes(current)) {
+    select.prepend(new Option(t("chooseEngine"), "", true, true));
+    select.firstChild.disabled = true;
+  } else {
+    select.value = current;
+  }
+  select.hidden = select.options.length < 2;
+}
+
+// 할 일: 고른 것만 복사하거나 저장한다. 번호는 Rust 가 가진 목록의 순서다.
+const pickedTodos = () => [...$("todos").querySelectorAll("input:checked")].map((box) => Number(box.value));
+
+function showTodos(todos) {
+  $("todos").replaceChildren(
+    ...todos.map((todo, index) => {
+      const item = document.createElement("li");
+      const label = document.createElement("label");
+      const box = Object.assign(document.createElement("input"), { type: "checkbox", value: index, checked: true });
+      box.dataset.due = todo.due ? "1" : "";
+      const body = document.createElement("div");
+      body.append(line("div", "todo-task", todo.task));
+      const notes = [todo.due?.replace("T", " "), todo.when, todo.owner].filter(Boolean).join(" · ");
+      if (notes) body.append(line("div", "todo-notes", notes));
+      if (todo.quote) body.append(line("small", "", `“${todo.quote}”`));
+      label.append(box, body);
+      item.append(label);
+      return item;
+    }),
+  );
+  $("todos").hidden = !todos.length;
+  $("extraText").hidden = todos.length > 0 && !$("extraText").textContent;
+  $("todoActions").hidden = !todos.length;
+  countTodos();
+}
+
+function countTodos() {
+  const picked = pickedTodos().length;
+  $("extraCopy").disabled = !picked;
+  $("extraCopy").textContent = t("copy");
+  $("todoTable").disabled = !picked;
+  $("todoTable").textContent = t("copyTable");
+  $("todoCalendar").disabled = !$("todos").querySelector('input[data-due="1"]:checked');
+  $("todoCalendar").title = $("todoCalendar").disabled ? t("noDue") : "";
+  $("todoCalendar").textContent = t("saveCalendar");
+}
+$("todos").addEventListener("change", countTodos);
+$("todoTable").addEventListener("click", async () => {
+  await invoke("copy_todos", { picked: pickedTodos(), table: true });
+  $("todoTable").textContent = t("copied");
+});
+$("todoCalendar").addEventListener("click", async () => {
+  const run = extraRun;
+  try {
+    const name = await invoke("save_calendar", { picked: pickedTodos() });
+    if (name && run === extraRun) $("todoCalendar").textContent = t("saved");
+  } catch (error) {
+    if (run === extraRun) $("extraTitle").textContent = `${t("saveFailed")}: ${error}`;
+  }
+});
+
+// 소리 내어 읽기. 기기에 설치된 음성만 쓴다.
+const canSpeak = "speechSynthesis" in window;
+const SPEECH = { Korean: "ko-KR", English: "en-US", Vietnamese: "vi-VN", Japanese: "ja-JP", "Simplified Chinese": "zh-CN" };
+const GOOD_VOICES = ["Yuna", "Samantha", "Linh", "Kyoko", "Tingting"]; // macOS 목록의 앞에는 효과음 같은 음성도 있다
+let speaking = null;
+let extraLanguage = "";
+
+function voiceFor(language) {
+  const code = SPEECH[language];
+  if (!code) return null;
+  const voices = speechSynthesis.getVoices().filter((v) => v.localService);
+  const same = voices.filter((v) => v.lang.replace("_", "-") === code);
+  const near = voices.filter((v) => v.lang.slice(0, 2) === code.slice(0, 2));
+  return same.find((v) => GOOD_VOICES.includes(v.name)) ?? same[0] ?? near[0];
+}
+
+function stopSpeech() {
+  speaking = null;
+  if (canSpeak) speechSynthesis.cancel();
+  $("speak").textContent = t("speak");
+  $("extraSpeak").textContent = t("speak");
+}
+
+function speak(element, text, language) {
+  const again = speaking === element;
+  stopSpeech();
+  if (again) return; // 한 번 더 누르면 멈춘다
+  const voice = voiceFor(language);
+  if (!voice) {
+    element.textContent = t("noVoice");
+    return fit();
+  }
+  speaking = element;
+  element.textContent = t("stop");
+  // 줄마다 나눠 읽어 문단 사이를 쉬게 한다.
+  const parts = text.split("\n").filter((part) => part.trim());
+  parts.forEach((part, index) => {
+    const speech = new SpeechSynthesisUtterance(part);
+    speech.voice = voice;
+    speech.lang = voice.lang;
+    if (index === parts.length - 1) speech.onend = () => speaking === element && speech === lastSpeech && stopSpeech();
+    speech.onerror = () => speech === lastSpeech && stopSpeech();
+    lastSpeech = speech;
+    speechSynthesis.speak(speech);
+  });
+}
+let lastSpeech = null; // 멈춘 뒤 늦게 온 신호와 구분한다
+if (canSpeak) speechSynthesis.getVoices(); // 목록은 처음 물어본 뒤에 채워진다
+$("speak").addEventListener("click", () => speak($("speak"), panel.value.translation, panel.value.target));
+$("extraSpeak").addEventListener("click", () => speak($("extraSpeak"), $("extraText").textContent, extraLanguage));
+
 const TITLES = { summary: "summarize", tasks: "findTasks", translate: "translate" };
 const BELOW = ["translateNote", "summarize", "findTasks"];
 
 async function runTask(kind, { tone = null, engine = null } = {}) {
   const run = ++extraRun;
   const title = t(TITLES[kind]);
+  lastTask = kind;
+  stopSpeech();
+  showTodos([]);
+  $("extraText").hidden = false;
+  $("extraEngine").hidden = true;
+  $("extraSpeak").hidden = true;
   $("extra").hidden = false;
   $("extraTitle").textContent = title;
   $("extraText").textContent = t("working");
@@ -370,14 +537,22 @@ async function runTask(kind, { tone = null, engine = null } = {}) {
       $("extraTone").value = result.tone;
       $("extraTone").dataset.current = result.engine;
     }
-    $("extraTitle").textContent = `${title} · ${ENGINES[result.engine] ?? "Apple"}`;
-    $("extraText").textContent = result.truncated ? `${result.text}\n${t("truncated")}` : result.text;
-    $("extraCopy").hidden = false;
+    const local = kind === "translate" ? "Apple" : t("onDevice");
+    $("extraTitle").textContent = `${title} · ${ENGINES[result.engine] ?? local}`;
+    const text = result.todos && !result.todos.length ? t("noTodos") : result.text;
+    $("extraText").textContent = [text, result.truncated && t("truncated")].filter(Boolean).join("\n");
+    if (result.todos) showTodos(result.todos);
+    $("extraCopy").hidden = Boolean(result.todos && !result.todos.length);
+    if (!result.todos) $("extraCopy").disabled = false;
     $("extraCopy").textContent = t("copy");
+    extraLanguage = result.target;
+    $("extraSpeak").hidden = !canSpeak || Boolean(result.todos);
+    if (kind !== "translate") showTaskEngines(run, result.engine).then(fit);
   } catch (error) {
     if (run !== extraRun) return;
     $("extra").hidden = !error;
     $("extraText").textContent = String(error);
+    if (error && kind !== "translate") showTaskEngines(run, null).then(fit);
   }
   for (const id of BELOW) $(id).disabled = false;
   document.querySelector(".extra-scroll").scrollTop = 0;
@@ -405,8 +580,10 @@ $("addMore").addEventListener("click", () => invoke("add_more"));
 $("saveCsv").addEventListener("click", () => save(false));
 $("saveExcel").addEventListener("click", () => save(true));
 $("clearBasket").addEventListener("click", () => invoke("clear_basket"));
+$("extraEngine").addEventListener("change", ({ target }) => runTask(lastTask, { engine: target.value }));
 $("extraCopy").addEventListener("click", async () => {
-  await navigator.clipboard.writeText($("extraText").textContent);
+  if (!$("todos").hidden) await invoke("copy_todos", { picked: pickedTodos(), table: false });
+  else await navigator.clipboard.writeText($("extraText").textContent);
   $("extraCopy").textContent = t("copied");
 });
 
@@ -444,6 +621,7 @@ document.addEventListener("keydown", (e) => {
   const mod = e.metaKey || e.ctrlKey;
   if (e.key === "Escape" || (mod && e.code === "KeyW")) {
     e.preventDefault();
+    stopSpeech();
     invoke("close_panel");
   } else if (pressShortcut(e)) {
     e.preventDefault();
@@ -467,13 +645,15 @@ function setAppearance({ mac: isMac, language, theme }) {
   document.documentElement.classList.toggle("windows", !mac);
   applyTheme(theme);
   applyLanguage(language);
+  showWidths();
   render(panel);
 }
 
 const resized = new ResizeObserver(fit);
-for (const id of ["content", "extraText", "tools", "bar", "actions", "foot"]) resized.observe($(id));
+for (const id of ["content", "extraBody", "tools", "bar", "actions", "foot"]) resized.observe($(id));
 
 listen("panel", (e) => render(e.payload));
+listen("quiet", stopSpeech);
 listen("partial", (e) => showPartial(e.payload));
 listen("appearance", (e) => setAppearance(e.payload));
 invoke("get_appearance").then(setAppearance).then(() => invoke("get_panel")).then(render);

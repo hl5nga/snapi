@@ -2,6 +2,7 @@
 // Rust 와는 C 문자열(JSON)로 주고받는다.
 import AppKit
 import Foundation
+import FoundationModels
 import NaturalLanguage
 import Translation
 import Vision
@@ -433,4 +434,83 @@ private func readCell(_ image: CGImage) -> String {
     request.usesLanguageCorrection = false
     try? VNImageRequestHandler(cgImage: padded).perform([request])
     return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+}
+
+// MARK: - 기기 내 모델 (Apple Intelligence)
+
+/// 0 = 쓸 수 있음, 1 = Apple Intelligence 꺼짐, 2 = 모델 준비 중, 3 = 지원 안 함
+@_cdecl("st_apple_model_status")
+public func stAppleModelStatus() -> Int32 {
+    guard #available(macOS 26.0, *) else { return 3 }
+    switch SystemLanguageModel.default.availability {
+    case .available: return 0
+    case .unavailable(.appleIntelligenceNotEnabled): return 1
+    case .unavailable(.modelNotReady): return 2
+    default: return 3
+    }
+}
+
+private final class ReplyBox: @unchecked Sendable {
+    var value = Reply()
+}
+
+/// 글(prompt)을 지시(instructions)대로 다룬다. structured 면 할 일 목록 JSON 으로 답한다.
+@_cdecl("st_apple_respond")
+public func stAppleRespond(
+    _ instructions: UnsafePointer<CChar>, _ prompt: UnsafePointer<UInt8>, _ length: Int, _ structured: Bool,
+    _ ui: UnsafePointer<CChar>
+) -> UnsafeMutablePointer<CChar>? {
+    let words = Words(code: String(cString: ui))
+    guard #available(macOS 26.0, *) else { return encode(Reply(error: "macOS 26")) }
+    let system = String(cString: instructions)
+    let text = String(decoding: Data(bytes: prompt, count: length), as: UTF8.self)
+    let done = DispatchSemaphore(value: 0)
+    let box = ReplyBox()
+    let task = Task.detached {
+        do {
+            // 화면 글을 정리하는 일이라, 글에 거친 표현이 있어도 다루게 한다.
+            let model = SystemLanguageModel(guardrails: .permissiveContentTransformations)
+            let session = LanguageModelSession(model: model, instructions: system)
+            let options = GenerationOptions(sampling: .greedy)
+            if structured {
+                box.value.translation = try await session.respond(to: text, schema: todoSchema(), options: options).content.jsonString
+            } else {
+                box.value.translation = try await session.respond(to: text, options: options).content
+            }
+        } catch {
+            box.value.error = words(
+                "기기 내 모델이 이 글을 처리하지 못했습니다. 다른 AI 를 고르거나 더 짧은 글로 시도하세요.",
+                "The on-device model couldn’t handle this text. Choose another AI or try a shorter text.",
+                "Mô hình trên máy không xử lý được văn bản này. Hãy chọn AI khác hoặc thử văn bản ngắn hơn.")
+        }
+        done.signal()
+    }
+    if done.wait(timeout: .now() + 90) == .timedOut {
+        task.cancel()
+        return encode(Reply(error: words("기기 내 모델이 응답하지 않습니다.", "The on-device model is not responding.", "Mô hình trên máy không phản hồi.")))
+    }
+    return encode(box.value)
+}
+
+@available(macOS 26.0, *)
+private func todoSchema() throws -> GenerationSchema {
+    let text = DynamicGenerationSchema(type: String.self)
+    let item = DynamicGenerationSchema(name: "Item", properties: [
+        .init(name: "task", description: "What to do, in one line", schema: text),
+        .init(name: "when", description: "The due wording copied from the material", schema: text, isOptional: true),
+        .init(name: "due", description: "YYYY-MM-DD or YYYY-MM-DDTHH:MM", schema: text, isOptional: true),
+        .init(name: "owner", description: "The responsible person, copied from the material", schema: text, isOptional: true),
+        .init(name: "quote", description: "The sentence copied from the material", schema: text, isOptional: true),
+    ])
+    let list = DynamicGenerationSchema(name: "List", properties: [
+        .init(name: "tasks", schema: DynamicGenerationSchema(arrayOf: item))
+    ])
+    return try GenerationSchema(root: list, dependencies: [])
+}
+
+/// 할 일 형식이 이 macOS 에서 유효한지 (테스트용)
+@_cdecl("st_apple_schema_ok")
+public func stAppleSchemaOk() -> Bool {
+    guard #available(macOS 26.0, *) else { return true }
+    return (try? todoSchema()) != nil
 }

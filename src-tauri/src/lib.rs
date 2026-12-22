@@ -7,10 +7,12 @@ mod codes;
 mod flow;
 mod history;
 mod i18n;
+mod local;
 mod page;
 mod save;
 mod selection;
 mod settings;
+mod todo;
 mod translator;
 
 use i18n::tr;
@@ -77,6 +79,7 @@ struct AppState {
     view: Mutex<Option<View>>, // 결과 창에 보이는 복사 내용
     basket: Mutex<Vec<Vec<clip::Block>>>, // 더 담기 목록. 메모리에만 둔다
     codes: Mutex<Vec<codes::Code>>,
+    todos: Mutex<Vec<todo::Todo>>, // 마지막으로 뽑은 할 일
     saving: AtomicBool, // 저장 창이 떠 있다
 }
 
@@ -278,6 +281,7 @@ fn start(app: &AppHandle, action: Action) {
         return;
     }
     let id = flow::begin(&state);
+    let _ = app.emit_to("main", "quiet", ()); // 읽던 소리를 멈춘다
     state.history.lock().unwrap().archive(); // 이전 결과의 이미지와 교체할 곳은 잊는다
     *state.source.lock().unwrap() = None;
     *state.view.lock().unwrap() = None;
@@ -599,16 +603,27 @@ async fn save_table(app: AppHandle, excel: bool) -> Result<Option<String>, Strin
     let Some(blocks) = viewed_blocks(&state) else {
         return Ok(None);
     };
+    let (extension, kind) = if excel { ("xlsx", "Excel") } else { ("csv", "CSV") };
+    ask_and_save(&app, extension, kind, move |path| save::save(&blocks, excel, path)).await
+}
+
+/// 저장할 곳을 묻고 `write` 로 쓴다. 저장한 파일 이름을 돌려주고, 취소하면 None.
+async fn ask_and_save(
+    app: &AppHandle,
+    extension: &str,
+    kind: &str,
+    write: impl FnOnce(&std::path::Path) -> Result<(), String> + Send + 'static,
+) -> Result<Option<String>, String> {
+    let state = app.state::<AppState>();
     if state.saving.swap(true, Ordering::SeqCst) {
         return Ok(None);
     }
-    let extension = if excel { "xlsx" } else { "csv" };
-    let name = format!("Snapi-{}.{extension}", date("+%Y%m%d-%H%M"));
-    let mut dialog = app
-        .dialog()
-        .file()
-        .set_file_name(&name)
-        .add_filter(if excel { "Excel" } else { "CSV" }, &[extension]);
+    #[cfg(windows)]
+    let now = today().replace('-', "");
+    #[cfg(not(windows))]
+    let now = date("+%Y%m%d-%H%M");
+    let name = format!("Snapi-{now}.{extension}");
+    let mut dialog = app.dialog().file().set_file_name(&name).add_filter(kind, &[extension]);
     if let Some(window) = app.get_webview_window("main") {
         dialog = dialog.set_parent(&window);
     }
@@ -617,13 +632,47 @@ async fn save_table(app: AppHandle, excel: bool) -> Result<Option<String>, Strin
             return Ok(None);
         };
         let path = path.into_path().map_err(|e| e.to_string())?;
-        save::save(&blocks, excel, &path)?;
+        write(&path)?;
         Ok(path.file_name().map(|n| n.to_string_lossy().into_owned()))
     })
     .await
     .unwrap_or_else(|e| Err(e.to_string()));
     state.saving.store(false, Ordering::SeqCst);
     result
+}
+
+fn picked_todos(state: &AppState, picked: &[usize]) -> Vec<todo::Todo> {
+    let todos = state.todos.lock().unwrap();
+    picked.iter().filter_map(|i| todos.get(*i).cloned()).collect()
+}
+
+/// 고른 할 일을 체크리스트나 표로 복사한다. 메인 스레드의 동기 명령이다.
+#[tauri::command]
+fn copy_todos(state: State<AppState>, picked: Vec<usize>, table: bool) {
+    let todos = picked_todos(&state, &picked);
+    if todos.is_empty() {
+        return;
+    }
+    if !table {
+        return selection::copy_text(&todo::checklist(&todos));
+    }
+    let blocks = [todo::table(&todos)];
+    if !clip::write(&blocks) {
+        selection::copy_text(&clip::plain(&blocks)); // Windows 는 탭으로 나눈 글만
+    }
+}
+
+/// 고른 할 일 가운데 기한이 있는 것을 캘린더 파일로 저장한다. 캘린더에 넣는 것은 사용자가 한다.
+#[tauri::command]
+async fn save_calendar(app: AppHandle, picked: Vec<usize>) -> Result<Option<String>, String> {
+    let todos = picked_todos(&app.state::<AppState>(), &picked);
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let mut seed = [0u8; 8];
+    getrandom::getrandom(&mut seed).map_err(|e| e.to_string())?;
+    let Some(file) = todo::ics(&todos, stamp, &format!("{:016x}", u64::from_ne_bytes(seed))) else {
+        return Ok(None);
+    };
+    ask_and_save(&app, "ics", "iCalendar", move |path| std::fs::write(path, file).map_err(|e| e.to_string())).await
 }
 
 #[tauri::command]
@@ -796,16 +845,35 @@ async fn replace_selection(app: AppHandle) {
 }
 
 /// 요약·할 일에 쓸 AI. 번역 엔진이 Apple 이어도 저장해 둔 키나 로그인이 있으면 쓴다.
-async fn ai_config(app: &AppHandle, settings: &Settings) -> Result<Config, Failure> {
-    let chosen = std::iter::once(settings.provider)
+/// `engine` 은 결과 창에서 고른 AI.
+async fn ai_config(app: &AppHandle, settings: &Settings, engine: Option<&str>) -> Result<Config, Failure> {
+    let picked = PROVIDERS.iter().find(|(name, _)| Some(*name) == engine).map(|(_, p)| *p);
+    let chosen = picked
+        .into_iter()
+        .chain([settings.provider])
         .chain(PROVIDERS.iter().map(|(_, p)| *p))
         .find_map(|provider| ai_auth(settings, provider).map(|auth| (provider, auth)));
     let Some((provider, auth)) = chosen else {
-        show_settings_for(app, "translate", tr(
+        let need = tr(
             "요약과 할 일은 AI 모델이 필요합니다. 번역 엔진을 AI 모델로 바꿔 키를 저장하거나 로그인하세요. 그 뒤 Apple 번역으로 돌려도 됩니다.",
             "Summaries and tasks need an AI model. Set the engine to AI model and save a key or sign in. You can switch back to Apple afterwards.",
             "Tóm tắt và việc cần làm cần mô hình AI. Chọn công cụ Mô hình AI rồi lưu khóa hoặc đăng nhập. Sau đó có thể chuyển lại Apple.",
-        ).into());
+        );
+        // 키 없이 쓸 방법이 있으면 함께 알려준다.
+        let local = match apple::model_status() {
+            "off" => tr(
+                " 시스템 설정에서 Apple Intelligence 를 켜면 키 없이도 쓸 수 있습니다.",
+                " Or turn on Apple Intelligence in System Settings to use them without a key.",
+                " Hoặc bật Apple Intelligence trong Cài đặt hệ thống để dùng mà không cần khóa.",
+            ),
+            "preparing" => tr(
+                " 이 Mac 의 Apple Intelligence 모델이 준비되면 키 없이도 쓸 수 있습니다.",
+                " Once this Mac’s Apple Intelligence model is ready, you won’t need a key.",
+                " Khi mô hình Apple Intelligence trên máy này sẵn sàng, bạn không cần khóa.",
+            ),
+            _ => "",
+        };
+        show_settings_for(app, "translate", format!("{need}{local}"));
         return Err(String::new().into());
     };
     let mut settings = settings.clone();
@@ -823,6 +891,28 @@ struct Extra {
     engine: &'static str,
     truncated: bool,
     tone: Option<settings::Tone>, // 번역일 때만
+    target: String,               // 글의 언어. 소리 내어 읽을 때 쓴다
+    todos: Option<Vec<todo::Todo>>, // 할 일일 때만
+}
+
+/// 요약·할 일을 기기 내 모델로 할지. 고르지 않았으면 번역 엔진을 따른다.
+fn uses_local_model(settings: &Settings, engine: Option<&str>) -> bool {
+    match engine {
+        Some(engine) => engine == "apple",
+        None => {
+            apple::model_status() == "ready"
+                && (settings.engine == Engine::Apple || PROVIDERS.iter().all(|(_, p)| ai_auth(settings, *p).is_none()))
+        }
+    }
+}
+
+/// 요약·할 일에 고를 수 있는 엔진
+#[tauri::command]
+fn get_task_engines(state: State<AppState>) -> Vec<&'static str> {
+    let settings = state.settings.lock().unwrap().clone();
+    let local = (apple::model_status() == "ready").then_some("apple");
+    let ai = PROVIDERS.iter().filter(|(_, p)| ai_auth(&settings, *p).is_some()).map(|(name, _)| *name);
+    local.into_iter().chain(ai).collect()
 }
 
 /// Windows 의 영역 선택 창이 고른 영역을 알린다.
@@ -856,15 +946,41 @@ async fn run_task(app: AppHandle, task: Option<Task>, tone: Option<settings::Ton
         }
         return flow::translate_below(&app, text, settings, tone, id).await;
     };
-    let config = ai_config(&app, &settings).await.map_err(|e| e.message)?;
-    let engine = config.provider.name();
-    let (text, truncated) = translator::analyze(task, text, config, &today())
-        .await
-        .map_err(|e| e.message)?;
-    if state.request.load(Ordering::SeqCst) != id {
+    let system = translator::task_system(task, &text, &settings, &today());
+    let (engine, replies, truncated) = if uses_local_model(&settings, engine.as_deref()) {
+        let (app, text) = (app.clone(), text.clone());
+        let result = tauri::async_runtime::spawn_blocking(move || {
+            local::analyze(task, &text, &system, || flow::is_current(&app, id))
+        });
+        let (replies, truncated) = result.await.map_err(|e| e.to_string())??;
+        ("apple", replies, truncated)
+    } else {
+        let config = ai_config(&app, &settings, engine.as_deref()).await.map_err(|e| e.message)?;
+        let engine = config.provider.name();
+        let (reply, truncated) = translator::analyze(text.clone(), config, &system).await.map_err(|e| e.message)?;
+        (engine, vec![reply], truncated)
+    };
+    if !flow::is_current(&app, id) {
         return Err(String::new()); // 그사이 다른 결과가 떴다
     }
-    Ok(Extra { text, engine, truncated, tone: None })
+    let mut extra = Extra { text: String::new(), engine, truncated, tone: None, target: settings.language, todos: None };
+    if task == Task::Summary {
+        extra.text = replies.concat();
+        return Ok(extra);
+    }
+    let lists: Option<Vec<_>> = replies.iter().map(|reply| todo::parse(reply, &text)).collect();
+    let Some(lists) = lists else {
+        return Err(tr(
+            "할 일 목록을 읽지 못했습니다. 다시 시도하거나 더 적은 글로 해 보세요.",
+            "Couldn’t read the task list. Try again or use less text.",
+            "Không đọc được danh sách việc. Hãy thử lại hoặc dùng ít văn bản hơn.",
+        )
+        .into());
+    };
+    let todos = lists.concat();
+    *state.todos.lock().unwrap() = todos.clone();
+    extra.todos = Some(todos);
+    Ok(extra)
 }
 
 fn today() -> String {
@@ -903,6 +1019,7 @@ fn open_system_settings(app: AppHandle, pane: Fix) {
         }
         Fix::Screen => "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
         Fix::Language => "x-apple.systempreferences:com.apple.Localization-Settings.extension",
+        Fix::Intelligence => "x-apple.systempreferences:com.apple.Siri-Settings.extension",
         Fix::Capture | Fix::Settings | Fix::Image => return, // 시스템 설정 화면이 없는 동작
     };
     let _ = std::process::Command::new("/usr/bin/open").arg(url).status();
@@ -920,6 +1037,7 @@ struct Status {
     screen: bool,
     pack: &'static str,
     pack_source: &'static str,
+    model: &'static str, // 기기 내 모델
 }
 
 /// 언어팩 확인은 메인 스레드를 막으면 안 되어 async 로 둔다.
@@ -934,6 +1052,7 @@ async fn get_status(language: String) -> Result<Status, String> {
         screen: capture::has_permission(),
         pack,
         pack_source,
+        model: apple::model_status(),
     })
 }
 
@@ -941,11 +1060,14 @@ async fn get_status(language: String) -> Result<Status, String> {
 #[tauri::command]
 fn fit_window(app: AppHandle, width: f64, height: f64) {
     if let Some(window) = app.get_webview_window("main") {
-        let limit = match window.current_monitor() {
-            Ok(Some(monitor)) => f64::from(monitor.work_area().size.height) / monitor.scale_factor() * 0.8,
-            _ => 640.0,
+        let (widest, limit) = match window.current_monitor() {
+            Ok(Some(monitor)) => {
+                let area = monitor.work_area().size.to_logical::<f64>(monitor.scale_factor());
+                (area.width * 0.95, area.height * 0.8)
+            }
+            _ => (680.0, 640.0),
         };
-        let size = tauri::LogicalSize::new(width.clamp(420.0, 680.0), height.clamp(180.0, limit.max(360.0)));
+        let size = tauri::LogicalSize::new(width.clamp(420.0, widest.max(420.0)), height.clamp(180.0, limit.max(360.0)));
         let _ = window.set_size(size);
         keep_on_screen(&window);
     }
@@ -1108,6 +1230,7 @@ fn save_settings(
     let previous = state.settings.lock().unwrap().clone();
     // 앱별로 기억한 언어와 말투는 화면이 아니라 여기서 지킨다. 기본값을 바꾸면 그 기억은 비운다.
     let mut settings = settings;
+    settings.clean_glossary();
     settings.tones = if settings.engine == Engine::Apple || settings.tone == previous.tone { previous.tones.clone() } else { Default::default() };
     settings.send_languages = if settings.send_language == previous.send_language {
         previous.send_languages.clone()
@@ -1356,6 +1479,9 @@ pub fn run() {
             clear_basket,
             copy_copied,
             save_table,
+            copy_todos,
+            save_calendar,
+            get_task_engines,
             get_codes,
             copy_code,
             open_code,
@@ -1412,6 +1538,7 @@ pub fn run() {
                 view: Mutex::new(None),
                 basket: Mutex::new(Vec::new()),
                 codes: Mutex::new(Vec::new()),
+                todos: Mutex::new(Vec::new()),
                 saving: AtomicBool::new(false),
                 page: Mutex::new(None),
             });
@@ -1445,6 +1572,7 @@ pub fn run() {
                 }
                 let _ = window.hide();
                 if window.label() == "main" {
+                    let _ = window.emit_to("main", "quiet", ());
                     flow::begin(&window.app_handle().state::<AppState>()); // 진행 중인 번역을 멈춘다
                 }
                 if window.label() == "settings" {

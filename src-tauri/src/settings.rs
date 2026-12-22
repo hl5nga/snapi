@@ -70,6 +70,18 @@ impl Provider {
     }
 }
 
+/// 늘 같은 말로 옮길 용어. language 가 비어 있으면 모든 번역 언어에 쓴다.
+#[derive(Clone, Default, Serialize, Deserialize, Debug, PartialEq)]
+#[serde(default)]
+pub struct Term {
+    pub from: String,
+    pub to: String,
+    pub language: String,
+}
+
+const MOST_TERMS: usize = 200;
+const LONGEST_TERM: usize = 100;
+
 /// API 키는 여기에 넣지 않는다. 키체인에만 저장한다.
 #[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(default, rename_all = "camelCase")]
@@ -79,6 +91,7 @@ pub struct Settings {
     pub send_languages: std::collections::BTreeMap<String, String>, // 앱(번들 ID)별로 마지막에 고른 것
     pub tone: Tone, // AI 번역의 기본 말투
     pub tones: std::collections::BTreeMap<String, Tone>, // 앱별로 마지막에 고른 말투
+    pub glossary: Vec<Term>,
     pub ui_language: UiLanguage,
     pub engine: Engine,
     pub theme: Theme,
@@ -112,6 +125,7 @@ impl Default for Settings {
             send_languages: Default::default(),
             tone: Tone::Default,
             tones: Default::default(),
+            glossary: Vec::new(),
             ui_language: UiLanguage::system(),
             engine: if crate::apple::available() {
                 Engine::Apple
@@ -152,6 +166,21 @@ impl Settings {
     /// 앱에서 따로 고른 말투가 없으면 기본 말투
     pub fn tone_for(&self, app: &str) -> Tone {
         self.tones.get(app).copied().unwrap_or(self.tone)
+    }
+
+    pub fn terms_for(&self, language: &str) -> Vec<Term> {
+        self.glossary.iter().filter(|t| t.language.is_empty() || t.language == language).cloned().collect()
+    }
+
+    /// 빈 칸을 빼고 길이와 개수를 제한한다.
+    pub fn clean_glossary(&mut self) {
+        for term in &mut self.glossary {
+            for text in [&mut term.from, &mut term.to] {
+                *text = text.trim().chars().take(LONGEST_TERM).collect();
+            }
+        }
+        self.glossary.retain(|t| !t.from.is_empty() && !t.to.is_empty());
+        self.glossary.truncate(MOST_TERMS);
     }
 
     /// 구독 로그인으로 번역하는지
@@ -313,6 +342,19 @@ mod tests {
         let mut s = Settings { tone: Tone::Polite, ..Default::default() };
         s.tones.insert("chat".into(), Tone::Default);
         assert_eq!((s.tone_for("mail"), s.tone_for("chat")), (Tone::Polite, Tone::Default));
+    }
+
+    #[test]
+    fn glossary_follows_the_language_and_drops_blanks() {
+        let term = |from: &str, to: &str, language: &str| Term { from: from.into(), to: to.into(), language: language.into() };
+        let mut s = Settings {
+            glossary: vec![term(" Acme ", "Acme", ""), term("팀장", "trưởng nhóm", "Vietnamese"), term("x", " ", "")],
+            ..Default::default()
+        };
+        s.clean_glossary();
+        assert_eq!(s.glossary.len(), 2);
+        assert_eq!(s.terms_for("English"), [term("Acme", "Acme", "")]);
+        assert_eq!(s.terms_for("Vietnamese").len(), 2);
     }
 
     #[test]
