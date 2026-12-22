@@ -128,4 +128,6 @@ These are written in Korean.
 
 ## License
 
-[MIT](LICENSE)
+Copyright (C) 2026 goodmanz
+
+Snapi is free software under the [GNU General Public License v3.0](LICENSE). You may use, change and share it, but if you distribute a changed version you must release its source code under the same license. It comes with no warranty.

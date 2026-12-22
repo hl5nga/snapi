@@ -165,7 +165,7 @@
 1. 앱별 "보낼 언어" 기본값
 
 ## 10. 배포 (3차)
-- [x] MIT 라이선스, 새 버전 알림(설정·메뉴 막대), Mac·Windows 자동 빌드와 릴리스 초안
+- [x] GPL-3.0 라이선스, 새 버전 알림(설정·메뉴 막대), Mac·Windows 자동 빌드와 릴리스 초안
 - [x] Windows 글자 복사, QR·바코드 (타입 검사까지. 테스트는 GitHub Actions 에서)
 - [ ] 실제 Windows PC 에서 설치, 단축키, 글자 복사, QR 확인
 - [ ] Apple Developer Program 가입 후 Developer ID 서명과 공증 (`docs/RELEASE.md`)
