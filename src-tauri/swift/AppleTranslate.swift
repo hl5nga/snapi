@@ -216,15 +216,42 @@ private func translate(_ text: String, to targetCode: String, _ words: Words) as
     return lines.joined(separator: "\n")
 }
 
-private func detect(_ text: String, _ words: Words) throws -> Locale.Language {
-    let recognizer = NLLanguageRecognizer()
-    recognizer.languageConstraints = [
-        .english, .korean, .japanese, .simplifiedChinese, .traditionalChinese, .vietnamese,
+/// ID, 비밀값, 주소처럼 말이 아닌 글자를 뺀다. 남겨 두면 짧은 영어를 네덜란드어나 폴란드어로 잘못 안다.
+private func wordsOnly(_ text: String) -> String {
+    let kept = text.split(whereSeparator: \.isWhitespace).filter { token in
+        guard token.allSatisfy(\.isASCII) else { return true }
+        let core = token.trimmingCharacters(in: .punctuationCharacters)
+        if core.contains(where: { !($0.isLetter || $0 == "'" || $0 == "-") }) { return false }
+        return !zip(core, core.dropFirst()).contains { $0.isLowercase && $1.isUppercase }
+    }.joined(separator: " ")
+    return kept.contains(where: \.isLetter) ? kept : text
+}
+
+private func dominantLanguage(_ text: String) -> NLLanguage? {
+    // 짧은 글은 여러 언어로 보이므로 자주 쓰는 언어에 무게를 둔다. 뚜렷한 문장의 결과는 바뀌지 않는다.
+    let common: [NLLanguage] = [.korean, .vietnamese, .japanese, .simplifiedChinese, .traditionalChinese]
+    let others: [NLLanguage] = [
         .thai, .indonesian, .french, .german, .spanish, .italian, .portuguese, .russian,
         .arabic, .hindi, .dutch, .polish, .turkish, .ukrainian,
     ]
-    recognizer.processString(text)
-    guard let language = recognizer.dominantLanguage else {
+    var hints: [NLLanguage: Double] = [.english: 0.4]
+    common.forEach { hints[$0] = 0.08 }
+    others.forEach { hints[$0] = 0.2 / Double(others.count) }
+    let recognizer = NLLanguageRecognizer()
+    recognizer.languageConstraints = Array(hints.keys)
+    recognizer.languageHints = hints
+    recognizer.processString(wordsOnly(text))
+    return recognizer.dominantLanguage
+}
+
+/// 테스트용. 알아낸 언어 코드를 돌려준다.
+@_cdecl("st_apple_detect")
+public func stAppleDetect(_ text: UnsafePointer<CChar>) -> UnsafeMutablePointer<CChar>? {
+    strdup(dominantLanguage(String(cString: text))?.rawValue ?? "")
+}
+
+private func detect(_ text: String, _ words: Words) throws -> Locale.Language {
+    guard let language = dominantLanguage(text) else {
         throw Failure(message: words(
             "원문 언어를 알 수 없습니다. 조금 더 긴 문장을 선택하세요.",
             "Could not detect the source language. Select a longer sentence.",

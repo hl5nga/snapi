@@ -318,6 +318,37 @@ mod tests {
         assert!(unsafe { st_apple_schema_ok() });
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn ids_do_not_change_the_detected_language() {
+        extern "C" {
+            fn st_apple_detect(text: *const std::ffi::c_char) -> *mut std::ffi::c_char;
+            fn st_apple_free(pointer: *mut std::ffi::c_char);
+        }
+        let detect = |text: &str| unsafe {
+            let text = std::ffi::CString::new(text).unwrap();
+            let found = st_apple_detect(text.as_ptr());
+            let code = std::ffi::CStr::from_ptr(found).to_string_lossy().into_owned();
+            st_apple_free(found);
+            code
+        };
+        // ID 와 비밀값은 모두 지어낸 값이다.
+        let ids = "Tenant ID : 0a1b2c3d-1e97-4b2b-b513-12345b3f6abc\nApplication ID : 1fd23bb4-6cfe-4aeb-9572-b123c9055e0b\nClient secret : AbC1D~EFgHiJ2klmnoPQr3St~UvwXyzab_CD0.eFg";
+        for (code, text) in [
+            ("en", ids),
+            ("en", "Application ID : 1fd23bb4-6cfe-4aeb-9572-b123c9055e0b"),
+            ("en", "Open"),
+            ("ko", "API 키 abc123 확인"),
+            ("ja", "2026年12月25日に会議"),
+            ("vi", "Cuộc họp lúc 10 giờ ngày 25/12"),
+            ("nl", "De vergadering is morgen om 10 uur"),
+            ("nl", "Dank je wel"),
+            ("fr", "Merci beaucoup"),
+        ] {
+            assert_eq!(detect(text), code, "{text}");
+        }
+    }
+
     /// 기기 내 모델이 준비된 Mac 에서: cargo test on_device_model -- --ignored --nocapture
     #[cfg(target_os = "macos")]
     #[test]
