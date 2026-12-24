@@ -61,7 +61,12 @@ The Windows version is built and tested automatically but has not been tried on 
 
 ## Install
 
-Once a version is published, you can download it from [Releases](https://github.com/hl5nga/snapi/releases). Until then, [build it from source](#build-from-source).
+Download the latest version from [Releases](https://github.com/hl5nga/snapi/releases/latest):
+
+- **macOS:** open the `.dmg` file and drag Snapi to Applications. It works on Apple silicon and Intel.
+- **Windows:** run the `-setup.exe` file (64-bit).
+
+You can also [build it from source](#build-from-source).
 
 Release builds are not yet signed with a paid developer certificate, so the system warns you the first time:
 
