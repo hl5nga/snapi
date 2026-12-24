@@ -39,6 +39,7 @@ small { display: block; font-size: 11px; color: var(--muted); }
 .icon[data-tint="gray"] { background: #8e8e93; }
 .icon[data-tint="blue"] { background: #007aff; }
 .icon[data-tint="orange"] { background: #ff9500; }
+.icon[data-tint="purple"] { background: #af52de; }
 .icon[data-tint="graphite"] { background: #636366; }
 .icon[data-tint="green"] { background: #34c759; }
 .icon svg { width: 80%; height: 80%; }
@@ -61,6 +62,7 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .row.term { gap: 8px; }
 .row.term input { flex: 1; width: 0; min-width: 0; }
 .row.term select { width: 112px; flex: none; }
+.row.term .short { flex: 0 0 150px; }
 .shortcut { min-width: 100px; }
 .range { display: flex; align-items: center; gap: 8px; width: 200px; flex: none; }
 .range input { flex: 1; min-width: 0; }
@@ -86,6 +88,8 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 #translation, #original { white-space: pre-wrap; }
 #translation { font-size: 15px; line-height: 1.5; }
 #truncated { font-size: 12px; border-top: 1px solid var(--line); padding-top: 8px; }
+.refining #translation { opacity: .5; }
+.panel .tools select { font-weight: 500; border-radius: 7px; }
 #toggleOriginal { align-self: flex-start; }
 #original { border-top: 1px solid var(--line); padding-top: 10px; opacity: .65; }
 .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
@@ -129,6 +133,8 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .panel select { min-height: 28px; }
 .extra-head button { flex: none; }
 .bar { flex-wrap: wrap; }
+.bar .status { margin-left: auto; }
+.panel #styleButtons button[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .panel .text { position: relative; flex: 1 1 auto; min-height: 56px; }
 
 /* 단축키 표시 */
@@ -138,7 +144,7 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 #history[hidden] { display: none; }
 #history button { color: inherit; font-size: 13px; min-height: 0; opacity: 1; }
 #history button:disabled { opacity: .35; }
-#others { display: contents; }
+#others, #styleButtons { display: contents; }
 #keys { display: flex; flex: 1; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 2px 12px; font-size: 11px; color: var(--muted); }
 #keys[hidden] { display: none; }
 #keys kbd { font: inherit; font-weight: 600; }

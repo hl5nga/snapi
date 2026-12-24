@@ -96,6 +96,7 @@ function translatePage(code) {
   showProvider();
   for (const input of document.querySelectorAll(".shortcut")) showShortcut(input);
   showTerms();
+  showStyles();
   showUpdate();
   refreshStatus();
 }
@@ -120,6 +121,22 @@ $("updateButton").addEventListener("click", async () => {
   $("updateButton").disabled = false;
 });
 
+// 용어집과 다듬기 형식의 한 줄에 쓰는 입력 칸과 삭제 버튼
+function itemField(item, name, label, index, most) {
+  const input = Object.assign(document.createElement("input"), { value: item[name], placeholder: t(label), maxLength: most, spellcheck: false });
+  input.setAttribute("aria-label", `${t(label)} ${index + 1}`);
+  input.addEventListener("input", () => { item[name] = input.value; });
+  input.addEventListener("change", () => save());
+  return input;
+}
+
+function removeButton(items, index, show) {
+  const remove = Object.assign(document.createElement("button"), { type: "button", className: "reset", textContent: "✕", title: t("delete") });
+  remove.setAttribute("aria-label", `${t("delete")} ${index + 1}`);
+  remove.addEventListener("click", () => { items.splice(index, 1); show(); save(); });
+  return remove;
+}
+
 // 용어집. 두 칸을 모두 채운 줄만 저장한다.
 const MOST_TERMS = 200;
 let terms = [];
@@ -129,13 +146,7 @@ function showTerms() {
   $("terms").replaceChildren(...terms.map((term, index) => {
     const row = document.createElement("div");
     row.className = "row term";
-    const field = (name, label) => {
-      const input = Object.assign(document.createElement("input"), { value: term[name], placeholder: t(label), maxLength: 100, spellcheck: false });
-      input.setAttribute("aria-label", `${t(label)} ${index + 1}`);
-      input.addEventListener("input", () => { term[name] = input.value; });
-      input.addEventListener("change", () => save());
-      return input;
-    };
+    const field = (name, label) => itemField(term, name, label, index, 100);
     const arrow = Object.assign(document.createElement("span"), { textContent: "→" });
     arrow.setAttribute("aria-hidden", "true");
     const select = document.createElement("select");
@@ -143,10 +154,7 @@ function showTerms() {
     select.value = term.language;
     select.setAttribute("aria-label", `${t("language")} ${index + 1}`);
     select.addEventListener("change", () => { term.language = select.value; save(); });
-    const remove = Object.assign(document.createElement("button"), { type: "button", className: "reset", textContent: "✕", title: t("delete") });
-    remove.setAttribute("aria-label", `${t("delete")} ${index + 1}`);
-    remove.addEventListener("click", () => { terms.splice(index, 1); showTerms(); save(); });
-    row.append(field("from", "termFrom"), arrow, field("to", "termTo"), select, remove);
+    row.append(field("from", "termFrom"), arrow, field("to", "termTo"), select, removeButton(terms, index, showTerms));
     return row;
   }));
   $("terms").hidden = !terms.length;
@@ -158,6 +166,29 @@ $("addTerm").addEventListener("click", () => {
   $("terms").lastChild.querySelector("input").focus();
 });
 
+// 다듬기 형식. 이름이 있는 줄만 저장한다.
+const MOST_STYLES = 20;
+let styles = [];
+
+function showStyles() {
+  $("builtInStyles").textContent = STYLES.map((id) => t(`style_${id}`)).join(", ");
+  $("styles").replaceChildren(...styles.map((style, index) => {
+    const row = document.createElement("div");
+    row.className = "row term";
+    const name = itemField(style, "name", "styleNameHint", index, 30);
+    name.classList.add("short");
+    row.append(name, itemField(style, "how", "styleHowHint", index, 300), removeButton(styles, index, showStyles));
+    return row;
+  }));
+  $("styles").hidden = !styles.length;
+  $("addStyle").disabled = styles.length >= MOST_STYLES;
+}
+$("addStyle").addEventListener("click", () => {
+  styles.push({ name: "", how: "" });
+  showStyles();
+  $("styles").lastChild.querySelector("input").focus();
+});
+
 function showOpacity() {
   $("opacityValue").textContent = `${$("resultOpacity").value}%`;
 }
@@ -166,7 +197,7 @@ function showOpacity() {
 function showPlatform(value) {
   mac = value;
   document.documentElement.classList.toggle("windows", !mac);
-  if (!mac) Object.assign(DEFAULTS, { textShortcut: "Control+Alt+KeyT", imageShortcut: "Control+Alt+KeyI", copyShortcut: "Control+Alt+KeyM" });
+  if (!mac) Object.assign(DEFAULTS, { textShortcut: "Control+Alt+KeyT", imageShortcut: "Control+Alt+KeyI", copyShortcut: "Control+Alt+KeyM", refineShortcut: "Control+Alt+KeyY" });
 }
 
 async function load() {
@@ -174,7 +205,7 @@ async function load() {
   view = await invoke("get_settings");
   const s = view.settings;
   models = { claude: s.claudeModel, gemini: s.geminiModel, chatgpt: s.openaiModel };
-  for (const id of ["language", "theme", "resultOpacity", "uiLanguage", "engine", "provider", "chatgptAuth", "sendLanguage", "tone", "textShortcut", "imageShortcut", "copyShortcut", "pageShortcut"]) $(id).value = s[id];
+  for (const id of ["language", "theme", "resultOpacity", "uiLanguage", "engine", "provider", "chatgptAuth", "sendLanguage", "tone", "textShortcut", "refineShortcut", "imageShortcut", "copyShortcut", "pageShortcut"]) $(id).value = s[id];
   $("autostart").checked = view.autostart;
   $("checkUpdates").checked = s.checkUpdates;
   $("engine").querySelector('[value="apple"]').disabled = !view.appleAvailable;
@@ -186,6 +217,7 @@ async function load() {
   showOpacity();
   showEngine();
   terms = s.glossary ?? [];
+  styles = s.styles ?? [];
   translatePage(s.uiLanguage);
   showTitle();
 }
@@ -208,7 +240,9 @@ function save(apiKey = "") {
     sendLanguage: $("sendLanguage").value,
     tone: $("tone").value,
     glossary: filledTerms(),
+    styles: styles.filter((style) => style.name.trim()),
     textShortcut: $("textShortcut").value,
+    refineShortcut: $("refineShortcut").value,
     imageShortcut: $("imageShortcut").value,
     copyShortcut: $("copyShortcut").value,
     pageShortcut: $("pageShortcut").value,
@@ -281,7 +315,7 @@ for (const [button, pane] of [["packOpen", "language"], ["modelOpen", "intellige
 }
 
 // 단축키: 저장 값은 "Alt+Shift+KeyT", 화면에는 "⌥⇧T"
-const DEFAULTS = { textShortcut: "Alt+Shift+KeyT", imageShortcut: "Alt+Shift+KeyI", copyShortcut: "Alt+Shift+KeyM", pageShortcut: "Alt+Shift+KeyH" };
+const DEFAULTS = { textShortcut: "Alt+Shift+KeyT", refineShortcut: "Alt+Shift+KeyY", imageShortcut: "Alt+Shift+KeyI", copyShortcut: "Alt+Shift+KeyM", pageShortcut: "Alt+Shift+KeyH" };
 const MODIFIERS = [["Control", "⌃"], ["Alt", "⌥"], ["Shift", "⇧"], ["Super", "⌘"]];
 const KEYS = {
   Space: "Space", Enter: "↩", Backspace: "⌫", Delete: "⌦", Tab: "⇥",

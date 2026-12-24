@@ -14,6 +14,7 @@ Snapi is a menu bar app that translates the text you select, or any area of your
 | macOS | Windows | Action |
 |---|---|---|
 | `⌥⇧T` | `Ctrl+Alt+T` | Translate the selected text |
+| `⌥⇧Y` | `Ctrl+Alt+Y` | Refine the selected text without translating it |
 | `⌥⇧I` | `Ctrl+Alt+I` | Translate an area of the screen |
 | `⌥⇧M` | `Ctrl+Alt+M` | Copy the text in an area of the screen |
 | `⌥⇧H` | – | Get the article text of the web page under the pointer |
@@ -26,6 +27,7 @@ You can change these in Settings. The result window has its own shortcuts, shown
 - **Two engines.** Use Apple's built-in translation on your Mac, or an AI model: Claude, Gemini or ChatGPT. You can switch engines in the result window.
 - **Replace.** Press `⌘Return` to put the translation back where you selected the text. Snapi never presses Enter for you.
 - **Tone.** Default, polite, casual, or to a friend. AI models only.
+- **Refine with AI.** Rewrite a translation, or your own text with `⌥⇧Y`, in a set style: polite, formal, plain everyday words, between friends, or modern and refined. Add your own styles in Settings.
 - **Glossary.** Keep names, products and company terms consistent. AI models only.
 - **Streaming and history.** AI translations appear as they arrive. The last 20 are kept in memory until you quit.
 - **Listen.** Hear the translation in a system voice.
@@ -50,8 +52,9 @@ You can change these in Settings. The result window has its own shortcuts, shown
 | Table recognition | Yes | – | – |
 | QR codes and barcodes | Yes | Yes | Yes |
 | Web page text | Yes | Yes | – |
-| Summary and to-dos with an AI model | Yes | Yes | Yes |
+| Summary, to-dos and refining with an AI model | Yes | Yes | Yes |
 | Summary and to-dos on the device | With Apple Intelligence | – | – |
+| Refining on the device | With Apple Intelligence | – | – |
 | ChatGPT subscription sign-in | Yes | Yes | – |
 
 The Windows version is built and tested automatically but has not been tried on a real PC yet. Copying text there uses Windows' own text recognition, which needs the language's optical character recognition feature installed.

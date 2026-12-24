@@ -48,6 +48,19 @@ pub fn analyze(task: Task, text: &str, system: &str, wanted: impl Fn() -> bool) 
     Ok((replies, all.len() > MOST))
 }
 
+/// 글을 다듬는다. 긴 글은 나눠 고친 뒤 잇는다.
+pub fn rewrite(text: &str, system: &str, wanted: impl Fn() -> bool) -> Result<(String, bool), String> {
+    let all = pieces(text, PIECE);
+    let mut replies = Vec::new();
+    for piece in all.iter().take(MOST) {
+        if !wanted() {
+            return Err(String::new());
+        }
+        replies.push(apple::respond(system, piece, false)?);
+    }
+    Ok((replies.join("\n"), all.len() > MOST))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

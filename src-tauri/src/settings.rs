@@ -82,6 +82,18 @@ pub struct Term {
 const MOST_TERMS: usize = 200;
 const LONGEST_TERM: usize = 100;
 
+/// 사용자가 추가한 다듬기 형식. how 가 비어 있으면 이름대로 다듬는다.
+#[derive(Clone, Default, Serialize, Deserialize, Debug, PartialEq)]
+#[serde(default)]
+pub struct Style {
+    pub name: String,
+    pub how: String,
+}
+
+const MOST_STYLES: usize = 20;
+const LONGEST_NAME: usize = 30;
+const LONGEST_HOW: usize = 300;
+
 /// API 키는 여기에 넣지 않는다. 키체인에만 저장한다.
 #[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(default, rename_all = "camelCase")]
@@ -92,6 +104,7 @@ pub struct Settings {
     pub tone: Tone, // AI 번역의 기본 말투
     pub tones: std::collections::BTreeMap<String, Tone>, // 앱별로 마지막에 고른 말투
     pub glossary: Vec<Term>,
+    pub styles: Vec<Style>,
     pub ui_language: UiLanguage,
     pub engine: Engine,
     pub theme: Theme,
@@ -105,6 +118,7 @@ pub struct Settings {
     pub text_shortcut: String,
     pub image_shortcut: String,
     pub copy_shortcut: String,
+    pub refine_shortcut: String,
     pub page_shortcut: String,
 }
 
@@ -127,6 +141,7 @@ impl Default for Settings {
             tone: Tone::Default,
             tones: Default::default(),
             glossary: Vec::new(),
+            styles: Vec::new(),
             ui_language: UiLanguage::system(),
             engine: if crate::apple::available() {
                 Engine::Apple
@@ -144,6 +159,7 @@ impl Default for Settings {
             text_shortcut: shortcut("T"),
             image_shortcut: shortcut("I"),
             copy_shortcut: shortcut("M"),
+            refine_shortcut: shortcut("Y"),
             page_shortcut: "Alt+Shift+KeyH".into(),
         }
     }
@@ -183,6 +199,20 @@ impl Settings {
         }
         self.glossary.retain(|t| !t.from.is_empty() && !t.to.is_empty());
         self.glossary.truncate(MOST_TERMS);
+    }
+
+    /// 이름 없는 것과 이름이 겹치는 것을 빼고 길이와 개수를 제한한다.
+    pub fn clean_styles(&mut self) {
+        let clean = |text: &str, most: usize| {
+            let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            line.chars().take(most).collect::<String>().trim().to_string()
+        };
+        let mut names = std::collections::HashSet::new();
+        for style in &mut self.styles {
+            *style = Style { name: clean(&style.name, LONGEST_NAME), how: clean(&style.how, LONGEST_HOW) };
+        }
+        self.styles.retain(|s| !s.name.is_empty() && names.insert(s.name.clone()));
+        self.styles.truncate(MOST_STYLES);
     }
 
     /// 구독 로그인으로 번역하는지
@@ -361,6 +391,17 @@ mod tests {
         assert_eq!(s.glossary.len(), 2);
         assert_eq!(s.terms_for("English"), [term("Acme", "Acme", "")]);
         assert_eq!(s.terms_for("Vietnamese").len(), 2);
+    }
+
+    #[test]
+    fn styles_need_a_unique_name() {
+        let style = |name: &str, how: &str| Style { name: name.into(), how: how.into() };
+        let mut s = Settings {
+            styles: vec![style(" 광고\n문구 ", "짧고\n강하게"), style("", "x"), style("광고 문구", "다른 것"), style("시", "")],
+            ..Default::default()
+        };
+        s.clean_styles();
+        assert_eq!(s.styles, [style("광고 문구", "짧고 강하게"), style("시", "")]);
     }
 
     #[test]

@@ -3,6 +3,7 @@ use super::*;
 use crate::{
     history::{Archive, Place},
     settings::Tone,
+    translator::Refined,
 };
 use std::time::{Duration, Instant};
 
@@ -173,8 +174,6 @@ async fn run(app: AppHandle, mut job: Job, settings: Settings, api_key: String, 
         _ => job.input.clone(),
     };
     let source = state.source.lock().unwrap().clone();
-    // 입력창인지 알 수 없으면, 내가 쓴 글일 때만 바꿔 넣게 한다.
-    let editable = source.as_ref().is_some_and(|s| s.origin.editable.unwrap_or(s.writing));
     let tone = match &source {
         _ if settings.engine == Engine::Apple => Tone::Default, // 말투를 지원하지 않는다
         _ if job.tone.is_some() => job.tone.unwrap_or_default(),
@@ -201,26 +200,93 @@ async fn run(app: AppHandle, mut job: Job, settings: Settings, api_key: String, 
     }
     match result {
         Ok(t) => {
-            let changed = source.as_ref().is_some_and(|s| s.text.trim() != t.translation);
             let result = Translation {
-                replaceable: editable && changed && !t.truncated,
+                replaceable: can_replace(source.as_ref(), &t),
                 tone,
                 from_image: from_image && settings.engine == Engine::Ai,
                 ..t
             };
-            let codes = state.codes.lock().unwrap().clone();
-            let first = {
-                let mut history = state.history.lock().unwrap();
-                history.push(Entry { result: result.clone(), job, source, codes });
-                history.place().count == 1
-            };
-            show_panel(&app, Panel::Success(result));
-            if first {
-                refresh_tray(&app); // "최근 번역" 메뉴가 생긴다
-            }
+            show_result(&app, result, job, source);
         }
         Err(e) => show_panel(&app, Panel::Failure(e)),
     }
+}
+
+/// 입력창인지 알 수 없으면, 내가 쓴 글일 때만 바꿔 넣게 한다.
+fn can_replace(source: Option<&Source>, t: &Translation) -> bool {
+    source.is_some_and(|s| s.origin.editable.unwrap_or(s.writing) && s.text.trim() != t.translation) && !t.truncated
+}
+
+/// 결과를 최근 번역에 넣고 보여준다.
+fn show_result(app: &AppHandle, result: Translation, job: Job, source: Option<Source>) {
+    let state = app.state::<AppState>();
+    let codes = state.codes.lock().unwrap().clone();
+    let first = {
+        let mut history = state.history.lock().unwrap();
+        history.push(Entry { result: result.clone(), job, source, codes });
+        history.place().count == 1
+    };
+    show_panel(app, Panel::Success(result));
+    if first {
+        refresh_tray(app); // "최근 번역" 메뉴가 생긴다
+    }
+}
+
+/// 선택한 글을 번역하지 않고 보여준다. 형식을 고르기 전에는 아무 데도 보내지 않는다.
+pub fn show_draft(app: &AppHandle, text: String) {
+    let language = LANGUAGES.iter().map(|(name, _)| *name).find(|name| translator::written_in(&text, name));
+    *app.state::<AppState>().retry.lock().unwrap() = Some(Retry::Translate(Job::new(Input::Text(text.clone()), None)));
+    show_panel(app, Panel::Success(Translation {
+        translation: text.clone(),
+        original: text,
+        target: language.unwrap_or_default().into(), // 소리 내어 읽을 때 쓴다
+        draft: true,
+        ..Default::default()
+    }));
+}
+
+/// 보고 있는 번역문을 고른 형식으로 다듬는다. 다듬기 전 글은 최근 번역에 남는다.
+/// 실패하면 이유를 돌려주고 결과 창은 그대로 둔다.
+#[tauri::command]
+pub async fn refine(app: AppHandle, style: String) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let Panel::Success(shown) = state.panel.lock().unwrap().clone() else {
+        return Err(String::new());
+    };
+    let Some(Retry::Translate(job)) = state.retry.lock().unwrap().clone() else {
+        return Err(String::new());
+    };
+    let settings = state.settings.lock().unwrap().clone();
+    // 내가 쓴 글은 늘 처음 글에서 다듬어 형식끼리 비교할 수 있게 한다.
+    let (text, language) = if shown.draft { (&shown.original, "") } else { (&shown.translation, shown.target.as_str()) };
+    let text = text.clone();
+    let Some(system) = translator::refine_prompt(&style, &text, language, &settings) else {
+        return Err(tr("설정에서 지운 형식입니다.", "This style was removed in Settings.", "Kiểu này đã bị xóa trong Cài đặt.").into());
+    };
+    let id = begin(&state);
+    let engine = refine_engine(&settings, &shown.engine);
+    let (engine, (reply, truncated)) = if engine == Some("apple") {
+        let target = app.clone();
+        let work = tauri::async_runtime::spawn_blocking(move || local::rewrite(&text, &system, || is_current(&target, id)));
+        ("apple", work.await.map_err(|e| e.to_string())??)
+    } else {
+        let config = ai_config(&app, &settings, engine).await.map_err(|e| e.message)?;
+        (config.provider.name(), translator::analyze(text, config, &system).await.map_err(|e| e.message)?)
+    };
+    let visible = app.get_webview_window("main").is_some_and(|w| w.is_visible().unwrap_or(false));
+    if !is_current(&app, id) || !visible {
+        return Err(String::new());
+    }
+    let source = state.source.lock().unwrap().clone();
+    let mut result = Translation {
+        translation: reply.trim().into(),
+        truncated: truncated || shown.truncated,
+        refined: Some(Refined { style, engine }),
+        ..shown
+    };
+    result.replaceable = can_replace(source.as_ref(), &result);
+    show_result(&app, result, job, source);
+    Ok(())
 }
 
 /// 글 없이 QR·바코드만 있는 영역
@@ -364,6 +430,22 @@ mod tests {
         assert_eq!(entry.job.language.as_deref(), Some("Korean"));
         assert!(!entry.result.replaceable && !entry.result.from_image);
         assert_eq!(entry.job.tone, Some(Tone::Polite));
+    }
+
+    #[test]
+    fn only_a_complete_new_text_in_an_input_can_be_replaced() {
+        let source = |editable, writing| Source {
+            origin: selection::Origin { app: "a".into(), pid: 1, editable },
+            text: " Hi ".into(),
+            writing,
+        };
+        let text = |text: &str, truncated| Translation { translation: text.into(), truncated, ..Default::default() };
+        assert!(can_replace(Some(&source(Some(true), false)), &text("Hello", false)));
+        assert!(can_replace(Some(&source(None, true)), &text("Hello", false)));
+        assert!(!can_replace(Some(&source(None, false)), &text("Hello", false)));
+        assert!(!can_replace(Some(&source(Some(true), false)), &text("Hi", false)));
+        assert!(!can_replace(Some(&source(Some(true), false)), &text("Hello", true)));
+        assert!(!can_replace(None, &text("Hello", false)));
     }
 
     #[test]

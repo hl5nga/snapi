@@ -116,6 +116,7 @@ impl Source {
 #[derive(Clone, Copy)]
 enum Action {
     Text,
+    Refine, // 선택한 글을 번역 없이 다듬는다
     Image,
     Copy, // 화면 영역의 글자를 클립보드로
     Page, // 마우스 아래 웹 페이지의 본문
@@ -145,6 +146,7 @@ fn language_name(language: &str) -> &str {
 /// 결과 창 제목: "영어 → 한국어"
 fn panel_title(panel: &Panel, language: &str) -> String {
     match panel {
+        Panel::Success(t) if t.draft => tr("다듬기", "Refine", "Trau chuốt").into(),
         Panel::Success(t) => match &t.source {
             Some(source) => format!("{source} → {}", language_name(&t.target)),
             None => format!("→ {}", language_name(&t.target)),
@@ -260,8 +262,8 @@ fn api_key_or_settings(app: &AppHandle, settings: &Settings) -> Option<String> {
 fn start(app: &AppHandle, action: Action) {
     let state = app.state::<AppState>();
     let settings = state.settings.lock().unwrap().clone();
-    // 글자 복사는 기기에서만 처리해 API 키가 필요 없다.
-    let api_key = if matches!(action, Action::Copy | Action::Page | Action::More) {
+    // 글자 복사는 기기에서만 처리해 API 키가 필요 없다. 다듬기는 형식을 고른 뒤에 확인한다.
+    let api_key = if matches!(action, Action::Copy | Action::Page | Action::More | Action::Refine) {
         String::new()
     } else {
         match api_key_or_settings(app, &settings) {
@@ -271,7 +273,7 @@ fn start(app: &AppHandle, action: Action) {
     };
     *state.retry.lock().unwrap() = Some(Retry::Start(action));
     match action {
-        Action::Text | Action::Page if !selection::ensure_permission() => {
+        Action::Text | Action::Refine | Action::Page if !selection::ensure_permission() => {
             return show_failure(app, tr(
                 "선택한 텍스트를 읽을 수 없습니다.\n개인정보 보호 및 보안 > 기기 제어 및 데이터 접근(이전 macOS: 손쉬운 사용)에서 Snapi를 허용하세요.",
                 "Can’t read the selected text.\nAllow Snapi in Privacy & Security > Device Control and Data Access (Accessibility on older macOS).",
@@ -297,7 +299,7 @@ fn start(app: &AppHandle, action: Action) {
     *state.view.lock().unwrap() = None;
     state.codes.lock().unwrap().clear();
     // 결과 창이 뜨기 전에, 글을 선택한 앱을 기억한다.
-    let origin = matches!(action, Action::Text).then(selection::origin).flatten();
+    let origin = matches!(action, Action::Text | Action::Refine).then(selection::origin).flatten();
     // 마우스 위치는 결과 창이 움직이기 전에 읽는다.
     let mouse = matches!(action, Action::Page).then(page::mouse).flatten();
     if matches!(action, Action::Image | Action::Copy | Action::Page | Action::More) {
@@ -314,7 +316,7 @@ fn start(app: &AppHandle, action: Action) {
     tauri::async_runtime::spawn(async move {
         let handle = app.clone();
         let input = tauri::async_runtime::spawn_blocking(move || match action {
-            Action::Text => selection::read().map(Input::Text),
+            Action::Text | Action::Refine => selection::read().map(Input::Text),
             Action::Image | Action::Copy | Action::More => capture::select_region(&handle).map(Input::Image),
             Action::Page => None,
         })
@@ -332,6 +334,13 @@ fn start(app: &AppHandle, action: Action) {
                     "Chưa chọn văn bản.\nChọn văn bản rồi thử lại. Với chữ trong ảnh, hãy dùng “Dịch vùng màn hình”.",
                 ), Some(Fix::Capture));
             }
+            if matches!(action, Action::Refine) {
+                show_failure(&app, tr(
+                    "선택한 글이 없습니다.\n다듬을 글을 선택한 뒤 다시 시도하세요.",
+                    "No text is selected.\nSelect the text to refine and try again.",
+                    "Chưa chọn văn bản.\nChọn văn bản cần trau chuốt rồi thử lại.",
+                ), None);
+            }
             if matches!(action, Action::More) {
                 show_basket(&app); // 담기를 그만두면 지금까지 담은 것을 보여준다
             }
@@ -340,6 +349,13 @@ fn start(app: &AppHandle, action: Action) {
 
         if let (Action::Copy | Action::More, Input::Image(png)) = (action, &input) {
             copy_and_show(app.clone(), png.clone(), id, matches!(action, Action::More)).await;
+            return;
+        }
+        if let (Action::Refine, Input::Text(text)) = (action, &input) {
+            if flow::is_current(&app, id) {
+                *state.source.lock().unwrap() = origin.map(|origin| Source { origin, text: text.clone(), writing: true });
+                flow::show_draft(&app, text.clone());
+            }
             return;
         }
         let mut settings = settings;
@@ -790,9 +806,41 @@ fn use_engine(settings: &mut Settings, engine: &str) {
 fn get_engines(state: State<AppState>) -> Vec<&'static str> {
     let settings = state.settings.lock().unwrap().clone();
     let apple = apple::available().then_some("apple");
-    let mut ai: Vec<_> = PROVIDERS.iter().filter(|(_, p)| ai_auth(&settings, *p).is_some()).collect();
+    apple.into_iter().chain(ai_engines(&settings)).collect()
+}
+
+/// 지금 쓸 수 있는 AI. 설정한 것이 먼저 온다.
+fn ai_engines(settings: &Settings) -> Vec<&'static str> {
+    let mut ai: Vec<_> = PROVIDERS.iter().filter(|(_, p)| ai_auth(settings, *p).is_some()).collect();
     ai.sort_by_key(|(_, p)| *p != settings.provider);
-    apple.into_iter().chain(ai.into_iter().map(|(name, _)| *name)).collect()
+    ai.into_iter().map(|(name, _)| *name).collect()
+}
+
+/// 번역문을 다듬을 엔진. 보고 있는 번역의 엔진을 따르고, Apple 이면 기기 내 모델을 먼저 쓴다.
+fn refine_engine(settings: &Settings, shown: &str) -> Option<&'static str> {
+    let mut settings = settings.clone();
+    use_engine(&mut settings, shown);
+    if uses_local_model(&settings, None) {
+        return Some("apple");
+    }
+    ai_engines(&settings).first().copied()
+}
+
+/// 다듬기 메뉴: 글을 보낼 엔진과 사용자가 추가한 형식
+#[derive(serde::Serialize)]
+struct RefineMenu {
+    engine: Option<&'static str>,
+    custom: Vec<String>,
+}
+
+#[tauri::command]
+fn get_refine(state: State<AppState>) -> RefineMenu {
+    let settings = state.settings.lock().unwrap().clone();
+    let shown = match &*state.panel.lock().unwrap() {
+        Panel::Success(t) => t.engine.clone(),
+        _ => String::new(),
+    };
+    RefineMenu { engine: refine_engine(&settings, &shown), custom: settings.styles.into_iter().map(|s| s.name).collect() }
 }
 
 /// 쓰는 중에 고른 언어는 앱별로 기억한다.
@@ -843,9 +891,9 @@ async fn replace_selection(app: AppHandle) {
     let paste = if cfg!(windows) { "Ctrl+V" } else { "⌘V" };
     show_panel(&app, Panel::Note {
         summary: tr(
-            "바꾸지 못해 번역문을 복사했습니다. {} 로 붙여 넣으세요.",
-            "Couldn’t replace. The translation is copied; paste with {}.",
-            "Không thay thế được. Đã sao chép bản dịch, hãy dán bằng {}.",
+            "바꾸지 못해 결과를 복사했습니다. {} 로 붙여 넣으세요.",
+            "Couldn’t replace. The result is copied; paste with {}.",
+            "Không thay thế được. Đã sao chép kết quả, hãy dán bằng {}.",
         ).replace("{}", paste),
         preview: translation,
         tools: false,
@@ -854,7 +902,7 @@ async fn replace_selection(app: AppHandle) {
     hide_later(app.clone(), id);
 }
 
-/// 요약·할 일에 쓸 AI. 번역 엔진이 Apple 이어도 저장해 둔 키나 로그인이 있으면 쓴다.
+/// 요약·할 일·다듬기에 쓸 AI. 번역 엔진이 Apple 이어도 저장해 둔 키나 로그인이 있으면 쓴다.
 /// `engine` 은 결과 창에서 고른 AI.
 async fn ai_config(app: &AppHandle, settings: &Settings, engine: Option<&str>) -> Result<Config, Failure> {
     let picked = PROVIDERS.iter().find(|(name, _)| Some(*name) == engine).map(|(_, p)| *p);
@@ -865,9 +913,9 @@ async fn ai_config(app: &AppHandle, settings: &Settings, engine: Option<&str>) -
         .find_map(|provider| ai_auth(settings, provider).map(|auth| (provider, auth)));
     let Some((provider, auth)) = chosen else {
         let need = tr(
-            "요약과 할 일은 AI 모델이 필요합니다. 번역 엔진을 AI 모델로 바꿔 키를 저장하거나 로그인하세요. 그 뒤 Apple 번역으로 돌려도 됩니다.",
-            "Summaries and tasks need an AI model. Set the engine to AI model and save a key or sign in. You can switch back to Apple afterwards.",
-            "Tóm tắt và việc cần làm cần mô hình AI. Chọn công cụ Mô hình AI rồi lưu khóa hoặc đăng nhập. Sau đó có thể chuyển lại Apple.",
+            "요약, 할 일, 다듬기는 AI 모델이 필요합니다. 번역 엔진을 AI 모델로 바꿔 키를 저장하거나 로그인하세요. 그 뒤 Apple 번역으로 돌려도 됩니다.",
+            "Summaries, tasks and refining need an AI model. Set the engine to AI model and save a key or sign in. You can switch back to Apple afterwards.",
+            "Tóm tắt, tìm việc và trau chuốt cần mô hình AI. Chọn công cụ Mô hình AI rồi lưu khóa hoặc đăng nhập. Sau đó có thể chuyển lại Apple.",
         );
         // 키 없이 쓸 방법이 있으면 함께 알려준다.
         let local = match apple::model_status() {
@@ -1208,10 +1256,11 @@ fn register_shortcuts(app: &AppHandle, settings: &Settings) -> Result<(), String
     let text = parse(&settings.text_shortcut)?;
     let image = parse(&settings.image_shortcut)?;
     let copy = parse(&settings.copy_shortcut)?;
+    let refine = parse(&settings.refine_shortcut)?;
     let page = parse(&settings.page_shortcut)?;
     // 본문 가져오기는 macOS 에만 있다.
-    let count = if cfg!(target_os = "macos") { 4 } else { 3 };
-    let all = &[text, image, copy, page][..count];
+    let count = if cfg!(target_os = "macos") { 5 } else { 4 };
+    let all = &[text, image, copy, refine, page][..count];
     if (1..all.len()).any(|i| all[i..].contains(&all[i - 1])) {
         return Err(tr(
             "같은 단축키가 있습니다.",
@@ -1222,7 +1271,7 @@ fn register_shortcuts(app: &AppHandle, settings: &Settings) -> Result<(), String
     }
     let manager = app.global_shortcut();
     manager.unregister_all().map_err(|e| e.to_string())?;
-    for (&shortcut, action) in all.iter().zip([Action::Text, Action::Image, Action::Copy, Action::Page]) {
+    for (&shortcut, action) in all.iter().zip([Action::Text, Action::Image, Action::Copy, Action::Refine, Action::Page]) {
         manager
             .on_shortcut(shortcut, move |app, _, event| {
                 if event.state == ShortcutState::Pressed {
@@ -1286,6 +1335,7 @@ fn save_settings(
     // 앱별로 기억한 언어와 말투는 화면이 아니라 여기서 지킨다. 기본값을 바꾸면 그 기억은 비운다.
     let mut settings = settings;
     settings.clean_glossary();
+    settings.clean_styles();
     settings.tones = if settings.engine == Engine::Apple || settings.tone == previous.tone { previous.tones.clone() } else { Default::default() };
     settings.send_languages = if settings.send_language == previous.send_language {
         previous.send_languages.clone()
@@ -1337,6 +1387,12 @@ fn tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         tr("선택한 텍스트 번역", "Translate Selected Text", "Dịch văn bản đã chọn"),
         &current.text_shortcut,
     )?;
+    let refine = shortcut_item(
+        app,
+        "refine",
+        tr("선택한 글 다듬기", "Refine Selected Text", "Trau chuốt văn bản đã chọn"),
+        &current.refine_shortcut,
+    )?;
     let capture = shortcut_item(
         app,
         "capture",
@@ -1375,11 +1431,11 @@ fn tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     )?;
     let first = PredefinedMenuItem::separator(app)?;
     let second = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&text, &capture, &copy, &page, &first, &languages, &second, &settings, &quit])?;
+    let menu = Menu::with_items(app, &[&text, &refine, &capture, &copy, &page, &first, &languages, &second, &settings, &quit])?;
     if !cfg!(target_os = "macos") {
         menu.remove(&page)?;
     }
-    let below_actions = if cfg!(target_os = "macos") { 4 } else { 3 };
+    let below_actions = if cfg!(target_os = "macos") { 5 } else { 4 };
     let count = app.state::<AppState>().basket.lock().unwrap().len();
     if count > 0 {
         let label = format!("{} ({count})", tr("담기 목록", "Collected", "Danh sách đã gom"));
@@ -1504,6 +1560,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         .menu(&tray_menu(app)?)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "text" => start(app, Action::Text),
+            "refine" => start(app, Action::Refine),
             "capture" => start(app, Action::Image),
             "copy" => start(app, Action::Copy),
             "page" => start(app, Action::Page),
@@ -1550,6 +1607,8 @@ pub fn run() {
             save_settings,
             get_status,
             flow::retry,
+            flow::refine,
+            get_refine,
             flow::close_panel,
             flow::get_history,
             flow::history_step,

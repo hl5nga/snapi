@@ -12,6 +12,7 @@ function render(next) {
   panel = next;
   const { kind, value } = panel;
   const ok = kind === "success";
+  const draft = ok && value.draft; // 번역이 아니라 선택한 글을 다듬는 중
   const failed = kind === "failure";
   const note = kind === "note";
   resetExtra();
@@ -22,13 +23,16 @@ function render(next) {
   $("preview").textContent = note ? value.preview : "";
   $("preview").hidden = !(note && value.preview);
   $("truncated").hidden = !(ok && value.truncated);
+  $("content").classList.remove("refining");
+  showRefined(ok && value.refined ? t("refinedWith").replace("{style}", styleName(value.refined.style)).replace("{engine}", ENGINES[value.refined.engine] ?? t("onDevice")) : "");
   $("original").textContent = ok ? value.original : "";
-  $("toggleOriginal").hidden = !(ok && value.original);
+  $("toggleOriginal").hidden = !(ok && value.original) || (draft && !value.refined);
   showDisclosure();
   $("bar").hidden = !ok;
   if (ok) {
     $("engineName").textContent = ENGINES[value.engine] ?? t("appleEngine");
-    showEngines(value.engine);
+    for (const id of ["engineName", "engine", "tone", "target"]) $(id).hidden = draft;
+    if (!draft) showEngines(value.engine);
     $("target").value = value.target;
     $("tone").value = value.tone;
     $("copy").classList.toggle("primary", !value.replaceable);
@@ -38,6 +42,8 @@ function render(next) {
   }
   const tools = ok || (note && value.tools && value.preview);
   $("tools").hidden = !tools;
+  $("summarize").hidden = draft;
+  $("findTasks").hidden = draft;
   $("useImage").hidden = !(ok && value.from_image);
   $("speak").hidden = !(ok && canSpeak);
   $("translateNote").hidden = !note;
@@ -51,6 +57,7 @@ function render(next) {
   $("preview").classList.toggle("prose", Boolean(page));
   $("actions").hidden = !failed;
   $("sendImage").hidden = !(failed && value.fix === "image");
+  showRefine(next);
   showOthers(next);
   showHistory(next);
   showCopied(next);
@@ -96,6 +103,81 @@ async function showOthers(shown) {
   labelKeys();
   fit();
 }
+
+// 번역문을 정해진 형식으로 다듬는다. 글을 어디로 보내는지 메뉴 이름에 적는다.
+const styleName = (style) => (STYLES.includes(style) ? t(`style_${style}`) : style.replace("custom:", ""));
+
+function showRefined(text) {
+  $("refined").textContent = text;
+  $("refined").hidden = !text;
+}
+
+async function showRefine(shown) {
+  $("refine").hidden = true;
+  $("styleButtons").hidden = true;
+  $("styleButtons").replaceChildren();
+  if (shown.kind !== "success") return;
+  const { engine, custom } = await invoke("get_refine");
+  if (panel !== shown) return;
+  if (shown.value.draft) return showStyleButtons(shown, engine, custom);
+  const place = engine && (engine === "apple" || engine !== shown.value.engine) ? ` · ${ENGINES[engine] ?? t("onDevice")}` : "";
+  const title = new Option(`${t("refine")}${place}`, "", true, true);
+  title.disabled = true;
+  const options = STYLES.map((id) => new Option(t(`style_${id}`), id));
+  if (custom.length) {
+    const group = document.createElement("optgroup");
+    group.label = t("myStyles");
+    group.append(...custom.map((name) => new Option(name, `custom:${name}`)));
+    options.push(group);
+  }
+  $("refine").replaceChildren(title, ...options);
+  $("refine").disabled = false;
+  $("refine").hidden = false;
+  fit();
+}
+
+// 선택한 글을 바로 다듬을 때는 형식을 버튼으로 펼친다. 글은 버튼을 누를 때 보낸다.
+function showStyleButtons(shown, engine, custom) {
+  const styles = [...STYLES, ...custom.map((name) => `custom:${name}`)];
+  $("styleButtons").replaceChildren(
+    ...styles.map((style, index) => {
+      const element = button(styleName(style), () => refineWith(style));
+      if (index < 9) element.dataset.shortcut = `Digit${index + 1}`;
+      element.setAttribute("aria-pressed", String(style === shown.value.refined?.style));
+      return element;
+    }),
+  );
+  $("styleButtons").hidden = false;
+  if (!shown.value.refined) showRefined(engine ? t(engine === "apple" ? "refineHere" : "refineWhere").replace("{engine}", ENGINES[engine]) : t("refineNoAi"));
+  labelKeys();
+  fit();
+}
+
+async function refineWith(style) {
+  const shown = panel;
+  const controls = [$("refine"), ...$("styleButtons").children];
+  const before = $("refined").textContent;
+  for (const control of controls) control.disabled = true;
+  stopSpeech();
+  showRefined(t("refining").replace("{style}", styleName(style)));
+  $("content").classList.add("refining");
+  let problem = "";
+  try {
+    await invoke("refine", { style });
+  } catch (error) {
+    problem = String(error);
+  }
+  if (panel !== shown) return; // 다듬은 글이나 다른 결과가 떴다
+  $("content").classList.remove("refining");
+  showRefined(problem || before);
+  for (const control of controls) control.disabled = false;
+}
+
+$("refine").addEventListener("change", ({ target }) => {
+  const style = target.value;
+  target.value = "";
+  refineWith(style);
+});
 
 // 최근 번역 사이를 오간다. 실패했을 때는 마지막 번역으로 돌아간다.
 async function showHistory(shown) {
@@ -256,7 +338,8 @@ function showKeys() {
   if (panel.kind === "success" || (panel.kind === "note" && panel.value.preview)) list.push([mac ? "↩" : "Enter", t("copy")]);
   if (!$("bar").hidden) {
     if (!$("engine").hidden) list.push([keyLabel("KeyE", mac), t("engine")]);
-    list.push([keyLabel("KeyL", mac), t("language")]);
+    if (!$("target").hidden) list.push([keyLabel("KeyL", mac), t("language")]);
+    if (!$("refine").hidden) list.push([keyLabel("Digit3", mac), t("refine")]);
   }
   const guide = button("", toggleGuide);
   guide.className = "plain";
@@ -304,8 +387,12 @@ function pressShortcut(e) {
     select.dispatchEvent(new Event("change"));
     return true;
   }
-  if (e.code === "KeyL" && !e.shiftKey && !$("bar").hidden) {
+  if (e.code === "KeyL" && !e.shiftKey && !$("bar").hidden && !$("target").hidden) {
     $("target").focus();
+    return true;
+  }
+  if (e.code === "Digit3" && !e.shiftKey && !$("tools").hidden && !$("refine").hidden) {
+    $("refine").focus();
     return true;
   }
   const code = e.code === "NumpadEnter" ? "Enter" : e.code;
@@ -346,14 +433,21 @@ function stepWidth(step) {
 }
 for (const button of $("widths").children) button.addEventListener("click", () => setWidth(button.dataset.width));
 
+// 줄을 바꾸지 않는 글의 가장 긴 줄. 창 폭과 상관없는 값이라야 창이 넓어졌다 좁아졌다 하지 않는다.
+function textWidth(element) {
+  const range = document.createRange();
+  range.selectNodeContents(element);
+  return range.getBoundingClientRect().width;
+}
+
 // 글이 많을수록 넓게, 높이는 내용에 맞춘다. 아래 칸은 따로 스크롤된다.
 function fit() {
   showKeys();
   const length = $("translation").textContent.length + $("preview").textContent.length;
   const extra = $("extra").hidden ? 0 : $("extraBody").textContent.length;
-  const wideTable = !$("preview").hidden && !$("preview").classList.contains("prose") && $("preview").scrollWidth > $("preview").clientWidth;
+  const wideTable = !$("preview").hidden && !$("preview").classList.contains("prose") && textWidth($("preview")) > 420 - 32;
   const most = Math.max(length, extra);
-  const crowded = !$("bar").hidden && !$("tone").hidden; // 말투까지 한 줄에 들어가게
+  const crowded = !$("bar").hidden && (!$("tone").hidden || !$("styleButtons").hidden); // 말투나 형식 버튼이 들어가게
   const width = WIDTHS[widthName] || (wideTable || most > 1200 ? 640 : most > 400 || crowded ? 520 : 420);
 
   const foot = $("bar").hidden ? $("actions") : $("bar");
