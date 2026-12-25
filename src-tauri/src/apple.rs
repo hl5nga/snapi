@@ -117,7 +117,13 @@ pub fn extract(png: &[u8]) -> Result<Vec<crate::clip::Block>, String> {
     let value: serde_json::Value = serde_json::from_str(&reply).map_err(|e| e.to_string())?;
     match value["error"].as_str() {
         Some(error) => Err(error.into()),
-        None => serde_json::from_value(value["blocks"].clone()).map_err(|e| e.to_string()),
+        None => {
+            let lines: Vec<crate::list::Line> = serde_json::from_value(value["lines"].clone()).unwrap_or_default();
+            if let Some(rows) = crate::list::table(&lines) {
+                return Ok(vec![crate::clip::Block { text: None, rows: Some(rows) }]);
+            }
+            serde_json::from_value(value["blocks"].clone()).map_err(|e| e.to_string())
+        }
     }
 }
 
@@ -399,6 +405,17 @@ mod code_tests {
             let start = std::time::Instant::now();
             unsafe { st_apple_warm_up() };
             println!("warm up {:?}", start.elapsed());
+        }
+    }
+
+    /// SNAPI_TABLE_PNG=파일[:파일…] cargo test table_from_file -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn table_from_file() {
+        for path in std::env::var("SNAPI_TABLE_PNG").unwrap().split(':') {
+            let blocks = super::extract(&std::fs::read(path).unwrap()).unwrap();
+            println!("== {path}\n-- read\n{blocks:?}");
+            println!("-- result\n{}", crate::clip::plain(&crate::clip::tidy(blocks)));
         }
     }
 

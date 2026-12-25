@@ -6,9 +6,11 @@ mod capture;
 mod chatgpt;
 mod clip;
 mod codes;
+mod columns;
 mod flow;
 mod history;
 mod i18n;
+mod list;
 mod local;
 mod page;
 mod save;
@@ -61,6 +63,7 @@ enum Panel {
 struct PageSteps {
     wider: bool,
     narrower: bool,
+    table: bool, // 본문이 아니라 표
 }
 
 /// "다시 시도"가 할 일
@@ -403,6 +406,39 @@ async fn page_and_show(app: AppHandle, mouse: Option<(f64, f64)>, id: u64) {
     }
 }
 
+/// 복사한 표의 크기를 알리는 문구
+fn table_summary(rows: usize, columns: usize) -> String {
+    match i18n::current().code() {
+        "ko" => format!("✓ 표를 복사했습니다 ({rows}행 × {columns}열)"),
+        "vi" => format!("✓ Đã sao chép bảng ({rows} hàng × {columns} cột)"),
+        _ => format!("✓ Table copied ({rows} rows × {columns} columns)"),
+    }
+}
+
+/// 웹 페이지에서 가져온 표를 클립보드에 넣고 보여준다.
+fn show_table(app: &AppHandle, blocks: Vec<clip::Block>, steps: PageSteps, cut: bool) {
+    let target = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if !clip::write(&blocks) {
+            return show_failure(&target, tr(
+                "클립보드에 복사하지 못했습니다.",
+                "Could not copy to the clipboard.",
+                "Không sao chép được vào bộ nhớ tạm.",
+            ), None);
+        }
+        let (rows, columns) = clip::table_size(&blocks).unwrap_or_default();
+        let mut summary = table_summary(rows, columns);
+        if cut {
+            summary.push_str(tr(
+                " · 표가 커서 앞부분만 가져왔습니다",
+                " · The table is large, so only the first part was copied",
+                " · Bảng quá lớn nên chỉ lấy được phần đầu",
+            ));
+        }
+        show_panel(&target, Panel::Note { summary, preview: clip::plain(&blocks), tools: true, page: Some(steps) });
+    });
+}
+
 fn show_page(app: &AppHandle) {
     let Some(levels) = app.state::<AppState>().page.lock().unwrap().clone() else {
         return;
@@ -410,6 +446,17 @@ fn show_page(app: &AppHandle) {
     let Some(text) = levels.texts.get(levels.at).cloned() else {
         return;
     };
+    let steps = PageSteps {
+        wider: levels.at + 1 < levels.texts.len(),
+        narrower: levels.at > 0,
+        table: levels.at == 0 && levels.table.is_some(),
+    };
+    let blocks = levels.table.filter(|_| steps.table).map(|rows| vec![clip::Block { text: None, rows: Some(rows) }]);
+    // 표면 화면에서 읽은 표처럼 저장하고 더 담을 수 있다.
+    *app.state::<AppState>().view.lock().unwrap() = blocks.clone().map(View::Capture);
+    if let Some(blocks) = blocks {
+        return show_table(app, blocks, steps, levels.cut);
+    }
     let target = app.clone();
     // 클립보드는 메인 스레드에서 쓴다.
     let _ = app.run_on_main_thread(move || {
@@ -423,7 +470,6 @@ fn show_page(app: &AppHandle) {
             "vi" => format!("✓ Đã sao chép nội dung ({count} ký tự)"),
             _ => format!("✓ Page text copied ({count} characters)"),
         };
-        let steps = PageSteps { wider: levels.at + 1 < levels.texts.len(), narrower: levels.at > 0 };
         show_panel(&target, Panel::Note { summary, preview: text, tools: true, page: Some(steps) });
     });
 }
@@ -487,11 +533,7 @@ async fn copy_and_show(app: AppHandle, png: Vec<u8>, id: u64, more: bool) {
             ), None);
         }
         let summary = match clip::table_size(&blocks) {
-            Some((rows, columns)) => match i18n::current().code() {
-                "ko" => format!("✓ 표를 복사했습니다 ({rows}행 × {columns}열)"),
-                "vi" => format!("✓ Đã sao chép bảng ({rows} hàng × {columns} cột)"),
-                _ => format!("✓ Table copied ({rows} rows × {columns} columns)"),
-            },
+            Some((rows, columns)) => table_summary(rows, columns),
             None if blocks.is_empty() => tr("코드를 읽었습니다", "Code found", "Đã đọc mã").into(),
             None => tr("✓ 글자를 복사했습니다", "✓ Text copied", "✓ Đã sao chép chữ").into(),
         };

@@ -14,12 +14,36 @@ pub fn tidy(mut blocks: Vec<Block>) -> Vec<Block> {
     for rows in blocks.iter_mut().filter_map(|b| b.rows.as_mut()) {
         let width = rows.iter().map(Vec::len).max().unwrap_or(0);
         rows.iter_mut().for_each(|r| r.resize(width, String::new()));
+        crate::columns::split(rows);
+        let width = rows.first().map_or(0, Vec::len);
         // 머리글 옆의 정렬 표시(⌄)는 기호로 읽힌다.
         if let Some(header) = rows.first_mut() {
             for cell in header {
                 if let Some((name, mark)) = cell.rsplit_once(' ') {
                     if matches!(mark, "•" | "~" | "-" | "⌄" | "˅" | "∨") {
                         *cell = name.to_string();
+                    }
+                }
+            }
+        }
+        // 상태 표시 점(● 실시간)은 뺀다.
+        for column in 0..width {
+            let dotted = |c: &str| c.starts_with("• ") || c.starts_with("· ") || c.starts_with("● ");
+            if rows.iter().filter(|r| dotted(&r[column])).count() * 2 > rows.len() {
+                for row in rows.iter_mut().filter(|r| dotted(&r[column])) {
+                    row[column] = row[column].chars().skip(2).collect();
+                }
+            }
+        }
+        // 이름 앞의 국기나 아이콘은 행마다 다른 기호로 읽힌다. 같은 기호만 있으면 뜻이 있는 표시로 보고 둔다.
+        for column in 0..width {
+            let mut marks: Vec<char> = rows.iter().filter_map(|r| icon(&r[column])).map(|(mark, _)| mark).collect();
+            marks.sort_unstable();
+            marks.dedup();
+            if marks.len() > 1 {
+                for row in rows.iter_mut() {
+                    if let Some((_, name)) = icon(&row[column]) {
+                        row[column] = name.to_string();
                     }
                 }
             }
@@ -42,6 +66,14 @@ pub fn tidy(mut blocks: Vec<Block>) -> Vec<Block> {
         }
     }
     blocks
+}
+
+/// `※ 이름` 처럼 기호 하나가 글 앞에 따로 떨어져 있으면 (기호, 글)
+fn icon(cell: &str) -> Option<(char, &str)> {
+    let (mark, name) = cell.split_once([' ', '\n'])?;
+    let mut chars = mark.chars();
+    let mark = chars.next().filter(|c| !c.is_alphanumeric() && !"+-−=₩$€¥₫#".contains(*c))?;
+    (chars.next().is_none() && name.trim_start().starts_with(char::is_alphabetic)).then(|| (mark, name.trim_start()))
 }
 
 /// 화면의 글은 믿을 수 없는 자료다. 붙여 넣을 때 수식으로 실행되지 않게 한다.
@@ -170,6 +202,14 @@ mod tests {
     fn file_list_noise_is_removed() {
         let t = table(&[&["", "Name •", "File size ~"], &["", "Attachments", "O items"], &["", "Plan", "7.68 KB"]]);
         assert_eq!(plain(&tidy(t)), "Name\tFile size\nAttachments\t0 items\nPlan\t7.68 KB");
+    }
+
+    #[test]
+    fn icons_read_as_symbols_are_removed_only_when_they_differ() {
+        let t = table(&[&["미국", "• 실시간"], &["※\n한국", "• 실시간"], &[") 일본", "• 2시간 지연"], &["• 독일", "• 실시간"]]);
+        assert_eq!(plain(&tidy(t)), "미국\t실시간\n한국\t실시간\n일본\t2시간 지연\n독일\t실시간");
+        let t = table(&[&["★ 중요"], &["보통"], &["★ 급함"], &["- 1"]]);
+        assert_eq!(plain(&tidy(t)), "★ 중요\n보통\n★ 급함\n- 1");
     }
 
     #[test]

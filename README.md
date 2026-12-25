@@ -17,7 +17,7 @@ Snapi is a menu bar app that translates the text you select, or any area of your
 | `⌥⇧Y` | `Ctrl+Alt+Y` | Refine the selected text without translating it |
 | `⌥⇧I` | `Ctrl+Alt+I` | Translate an area of the screen |
 | `⌥⇧M` | `Ctrl+Alt+M` | Copy the text in an area of the screen |
-| `⌥⇧H` | – | Get the article text of the web page under the pointer |
+| `⌥⇧H` | – | Get the table or article text under the pointer on a web page |
 
 You can change these in Settings. The result window has its own shortcuts, shown on its buttons; press `⌘/` to list them all. See the [full shortcut guide](docs/GUIDE.md) (in Korean).
 
@@ -33,7 +33,8 @@ You can change these in Settings. The result window has its own shortcuts, shown
 - **Listen.** Hear the translation in a system voice.
 
 ### Copy from the screen
-- **Tables** paste into Excel or Google Sheets as separate cells, and can be saved as CSV or Excel files (macOS 26 or later).
+- **Tables** paste into Excel or Google Sheets as separate cells, and can be saved as CSV or Excel files (macOS 26 or later). Lists that stack a price, change and percentage, such as stock watchlists, are split into columns.*
+- **Whole web tables.** Point at a table on a web page and press `⌥⇧H` to copy all of its rows, including the ones off screen. Save it as CSV or Excel, or press **Wider** to get the article text instead. If the page loads rows as you scroll, scroll to the end first.*
 - **Add More** joins several captures into one, dropping repeated lines and table headers.
 - **QR codes and barcodes** in the area are shown too. Links open only when you click them, and Wi-Fi passwords stay hidden.
 
@@ -41,6 +42,8 @@ You can change these in Settings. The result window has its own shortcuts, shown
 - **Summary and to-dos.** Copy the to-dos you pick as a checklist or table, or save the ones with a due date as a calendar file (`.ics`).
 - **Web page text.** `⌥⇧H` skips images, menus and sidebars. Select a starting point first to read from there to the end of the article.
 - **Appearance.** Six themes, adjustable opacity and three window widths.
+
+\* Not in version 0.4.0. It will be in the next release; until then, [build from source](#build-from-source).
 
 ## Platform support
 
@@ -51,7 +54,7 @@ You can change these in Settings. The result window has its own shortcuts, shown
 | Copy text from the screen | Yes | Yes | Yes |
 | Table recognition | Yes | – | – |
 | QR codes and barcodes | Yes | Yes | Yes |
-| Web page text | Yes | Yes | – |
+| Web page text and tables | Yes | Yes | – |
 | Summary, to-dos and refining with an AI model | Yes | Yes | Yes |
 | Summary and to-dos on the device | With Apple Intelligence | – | – |
 | Refining on the device | With Apple Intelligence | – | – |

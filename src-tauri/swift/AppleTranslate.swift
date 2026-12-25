@@ -311,8 +311,15 @@ private struct Block: Encodable {
     var rows: [[String]]?
 }
 
+/// 좌표는 0~1, 왼쪽 위가 0
+private struct Line: Encodable {
+    var text: String
+    var left, right, top, bottom: CGFloat
+}
+
 private struct Extracted: Encodable {
     var blocks: [Block] = []
+    var lines: [Line] = [] // 표를 찾지 못했을 때만. 목록형 화면을 찾는 데 쓴다
     var error: String?
 }
 
@@ -355,7 +362,7 @@ public func stAppleExtract(_ data: UnsafePointer<UInt8>, _ length: Int, _ ui: Un
     let task = Task.detached {
         do {
             if #available(macOS 26.0, *) {
-                result.value.blocks = try await document(input)
+                (result.value.blocks, result.value.lines) = try await document(input)
             }
             // 이전 macOS 이거나 문서 인식이 아무것도 못 찾으면 일반 글자 인식을 쓴다.
             if result.value.blocks.isEmpty {
@@ -379,10 +386,11 @@ public func stAppleExtract(_ data: UnsafePointer<UInt8>, _ length: Int, _ ui: Un
 }
 
 @available(macOS 26.0, *)
-private func document(_ png: Data) async throws -> [Block] {
+private func document(_ png: Data) async throws -> ([Block], [Line]) {
     var request = RecognizeDocumentsRequest()
     request.textRecognitionOptions.automaticallyDetectLanguage = true
     var found: [(top: CGFloat, block: Block)] = []
+    var lines: [Line] = []
     for observation in try await request.perform(on: png) {
         let document = observation.document
         var areas: [CGRect] = []
@@ -390,6 +398,10 @@ private func document(_ png: Data) async throws -> [Block] {
             let area = table.boundingRegion.boundingBox.cgRect
             areas.append(area)
             found.append((area.maxY, Block(rows: grid(table, png))))
+        }
+        lines += document.text.lines.map {
+            let box = $0.boundingBox.cgRect
+            return Line(text: $0.transcript, left: box.minX, right: box.maxX, top: 1 - box.maxY, bottom: 1 - box.minY)
         }
         // 표 안의 글은 표에 이미 들어 있다.
         for paragraph in document.paragraphs {
@@ -399,7 +411,8 @@ private func document(_ png: Data) async throws -> [Block] {
         }
     }
     // Vision 좌표는 아래가 0 이므로 위에서부터 늘어놓는다.
-    return found.sorted { $0.top > $1.top }.map(\.block)
+    let blocks = found.sorted { $0.top > $1.top }.map(\.block)
+    return (blocks, blocks.contains { $0.rows != nil } ? [] : lines)
 }
 
 @available(macOS 26.0, *)
@@ -427,6 +440,7 @@ private func grid(_ table: DocumentObservation.Container.Table, _ png: Data) -> 
         }
     }
     // 한 글자짜리 숫자는 빠지는 일이 있어, 빈 칸은 그 자리만 잘라 다시 읽는다.
+    dropLogos(cells, &rows)
     guard let image = NSBitmapImageRep(data: png)?.cgImage else { return rows }
     for r in 0..<height {
         for c in 0..<width where rows[r][c].isEmpty && !covered[r][c] {
@@ -439,6 +453,31 @@ private func grid(_ table: DocumentObservation.Container.Table, _ png: Data) -> 
         }
     }
     return rows
+}
+
+/// 목록의 이름 왼쪽에 있는 로고 속 작은 글자를 뺀다. 여러 행에서 같은 자리에 되풀이될 때만 로고로 본다.
+@available(macOS 26.0, *)
+private func dropLogos(_ cells: [DocumentObservation.Container.Table.Cell], _ rows: inout [[String]]) {
+    for column in Set(cells.map(\.columnRange.lowerBound)) {
+        var logoRight: CGFloat = 0
+        var nameLeft: CGFloat = 1
+        var kept: [(row: Int, text: String)] = []
+        for cell in cells where cell.columnRange.lowerBound == column {
+            let lines = cell.content.text.lines.map { (text: $0.transcript, box: $0.boundingBox.cgRect) }
+            guard let name = lines.max(by: { $0.box.height < $1.box.height }) else { continue }
+            let logos = lines.filter {
+                $0.box.maxX < name.box.minX && $0.box.height < name.box.height * 0.75
+                    && name.box.minY < $0.box.midY && $0.box.midY < name.box.maxY
+            }
+            nameLeft = min(nameLeft, name.box.minX)
+            if logos.isEmpty { continue }
+            logoRight = max(logoRight, logos.map(\.box.maxX).max() ?? 0)
+            let rest = lines.filter { line in !logos.contains { $0.box == line.box } }
+            kept.append((cell.rowRange.lowerBound, rest.map(\.text).joined(separator: "\n")))
+        }
+        guard kept.count >= 3, logoRight < nameLeft else { continue }
+        for item in kept { rows[item.row][column] = item.text }
+    }
 }
 
 /// 작은 조각은 흰 여백을 두고 키워야 글자 하나도 읽힌다.

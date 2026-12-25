@@ -54,7 +54,7 @@ function render(next) {
   $("narrower").hidden = !page;
   $("wider").disabled = !page?.wider;
   $("narrower").disabled = !page?.narrower;
-  $("preview").classList.toggle("prose", Boolean(page));
+  $("preview").classList.toggle("prose", Boolean(page) && !page.table);
   $("actions").hidden = !failed;
   $("sendImage").hidden = !(failed && value.fix === "image");
   showRefine(next);
@@ -247,7 +247,7 @@ async function showCopied(shown) {
   copied = null;
   for (const id of ["items", "addMore", "saveCsv", "saveExcel", "clearBasket"]) $(id).hidden = true;
   const { kind, value } = shown;
-  if (kind !== "note" || !value.tools || !value.preview || value.page) return;
+  if (kind !== "note" || !value.tools || !value.preview || (value.page && !value.page.table)) return;
   const found = await invoke("get_copied");
   if (panel !== shown || !found) return;
   copied = found;
