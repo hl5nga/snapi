@@ -43,7 +43,7 @@ You can change these in Settings. The result window has its own shortcuts, shown
 - **Web page text.** `⌥⇧H` skips images, menus and sidebars. Select a starting point first to read from there to the end of the article.
 - **Appearance.** Six themes, adjustable opacity and three window widths.
 
-\* Not in version 0.4.0. It will be in the next release; until then, [build from source](#build-from-source).
+\* Added in version 0.4.1.
 
 ## Platform support
 
