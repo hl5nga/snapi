@@ -98,6 +98,7 @@ function translatePage(code) {
   showTerms();
   showStyles();
   showUpdate();
+  showVoice();
   refreshStatus();
 }
 
@@ -189,6 +190,14 @@ $("addStyle").addEventListener("click", () => {
   $("styles").lastChild.querySelector("input").focus();
 });
 
+// Gemini 를 고르면 받아쓴 글이 Google 로 간다. 키가 없으면 어디서 넣는지 알려준다.
+function showVoice() {
+  const tidy = $("voiceTidy").value;
+  const missing = tidy === "gemini" && !view.hasGeminiKey;
+  $("voiceHint").textContent = t(missing ? "voiceNeedsKey" : tidy === "gemini" ? "voiceOn" : "voiceOff");
+}
+$("voiceTidy").addEventListener("change", () => { showVoice(); save(); });
+
 function showOpacity() {
   $("opacityValue").textContent = `${$("resultOpacity").value}%`;
 }
@@ -205,7 +214,12 @@ async function load() {
   view = await invoke("get_settings");
   const s = view.settings;
   models = { claude: s.claudeModel, gemini: s.geminiModel, chatgpt: s.openaiModel };
-  for (const id of ["language", "theme", "resultOpacity", "uiLanguage", "engine", "provider", "chatgptAuth", "sendLanguage", "tone", "textShortcut", "refineShortcut", "imageShortcut", "copyShortcut", "pageShortcut"]) $(id).value = s[id];
+  for (const id of ["language", "theme", "resultOpacity", "uiLanguage", "engine", "provider", "chatgptAuth", "sendLanguage", "tone", "textShortcut", "refineShortcut", "imageShortcut", "copyShortcut", "pageShortcut", "voiceShortcut", "voiceLanguage"]) $(id).value = s[id];
+  $("voiceTidy").value = s.voiceTidy;
+  $("voiceSound").checked = s.voiceSound;
+  $("voiceEnglish").checked = s.voiceEnglish;
+  // 고른 적이 없으면 settings.rs 의 voice_locale 과 같은 규칙으로 보여준다.
+  if (!s.voiceLanguage) $("voiceLanguage").value = s.uiLanguage === "ko" || s.language === "Korean" ? "Korean" : "English";
   $("autostart").checked = view.autostart;
   $("checkUpdates").checked = s.checkUpdates;
   $("engine").querySelector('[value="apple"]').disabled = !view.appleAvailable;
@@ -218,6 +232,7 @@ async function load() {
   showEngine();
   terms = s.glossary ?? [];
   styles = s.styles ?? [];
+
   translatePage(s.uiLanguage);
   showTitle();
 }
@@ -246,6 +261,11 @@ function save(apiKey = "") {
     imageShortcut: $("imageShortcut").value,
     copyShortcut: $("copyShortcut").value,
     pageShortcut: $("pageShortcut").value,
+    voiceShortcut: $("voiceShortcut").value,
+    voiceLanguage: $("voiceLanguage").value,
+    voiceTidy: $("voiceTidy").value,
+    voiceSound: $("voiceSound").checked,
+    voiceEnglish: $("voiceEnglish").checked,
   };
   const autostart = $("autostart").checked;
   saving = saving.then(async () => {
@@ -270,7 +290,7 @@ function commitKey() {
 }
 
 $("form").addEventListener("submit", (e) => e.preventDefault());
-for (const id of ["language", "sendLanguage", "tone", "theme", "resultOpacity", "autostart", "checkUpdates"]) $(id).addEventListener("change", () => save());
+for (const id of ["language", "sendLanguage", "tone", "theme", "resultOpacity", "autostart", "checkUpdates", "voiceLanguage", "voiceSound", "voiceEnglish"]) $(id).addEventListener("change", () => save());
 $("uiLanguage").addEventListener("change", (e) => { translatePage(e.target.value); showTitle(); save(); });
 $("theme").addEventListener("change", (e) => applyTheme(e.target.value));
 $("resultOpacity").addEventListener("input", showOpacity);
@@ -315,7 +335,7 @@ for (const [button, pane] of [["packOpen", "language"], ["modelOpen", "intellige
 }
 
 // 단축키: 저장 값은 "Alt+Shift+KeyT", 화면에는 "⌥⇧T"
-const DEFAULTS = { textShortcut: "Alt+Shift+KeyT", refineShortcut: "Alt+Shift+KeyY", imageShortcut: "Alt+Shift+KeyI", copyShortcut: "Alt+Shift+KeyM", pageShortcut: "Alt+Shift+KeyH" };
+const DEFAULTS = { textShortcut: "Alt+Shift+KeyT", refineShortcut: "Alt+Shift+KeyY", imageShortcut: "Alt+Shift+KeyI", copyShortcut: "Alt+Shift+KeyM", pageShortcut: "Alt+Shift+KeyH", voiceShortcut: "Fn" };
 const MODIFIERS = [["Control", "⌃"], ["Alt", "⌥"], ["Shift", "⇧"], ["Super", "⌘"]];
 const KEYS = {
   Space: "Space", Enter: "↩", Backspace: "⌫", Delete: "⌦", Tab: "⇥",

@@ -7,10 +7,12 @@ fn main() {
     tauri_build::build()
 }
 
-/// swift/AppleTranslate.swift 를 정적 라이브러리로 만들어 연결한다.
+/// swift/*.swift 를 정적 라이브러리로 만들어 연결한다.
 fn build_swift() {
-    const SOURCE: &str = "swift/AppleTranslate.swift";
-    println!("cargo:rerun-if-changed={SOURCE}");
+    const SOURCES: [&str; 3] = ["swift/AppleTranslate.swift", "swift/Voice.swift", "swift/Indicator.swift"];
+    for source in SOURCES {
+        println!("cargo:rerun-if-changed={source}");
+    }
     let out = env::var("OUT_DIR").unwrap();
     let arch = match env::var("CARGO_CFG_TARGET_ARCH").unwrap().as_str() {
         "aarch64" => "arm64",
@@ -24,10 +26,10 @@ fn build_swift() {
         .args(["-swift-version", "5", "-module-name", "AppleTranslate"])
         .args(["-target", &target, "-o"])
         .arg(format!("{out}/libapple_translate.a"))
-        .arg(SOURCE)
+        .args(SOURCES)
         .status()
         .expect("swiftc 실행 실패");
-    assert!(status.success(), "{SOURCE} 컴파일 실패");
+    assert!(status.success(), "Swift 컴파일 실패");
 
     let path = |args: &[&str]| {
         let output = Command::new("xcrun").args(args).output().expect("xcrun 실행 실패");

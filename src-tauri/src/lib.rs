@@ -19,6 +19,9 @@ mod settings;
 mod todo;
 mod translator;
 mod update;
+mod voice;
+mod english;
+mod voice_history;
 #[cfg(windows)]
 #[path = "windows/ocr.rs"]
 mod ocr;
@@ -27,7 +30,7 @@ mod ocr;
 mod ocr_text;
 
 use i18n::tr;
-use settings::{keychain, Auth, Engine, Provider, Settings, Theme};
+use settings::{FN_KEY, VOICE_BACKUP, keychain, Auth, Engine, Provider, Settings, Theme};
 use std::{
     path::PathBuf,
     str::FromStr,
@@ -94,6 +97,9 @@ struct AppState {
     todos: Mutex<Vec<todo::Todo>>, // 마지막으로 뽑은 할 일
     update: Mutex<Option<String>>, // 받을 수 있는 새 버전
     saving: AtomicBool, // 저장 창이 떠 있다
+    voice: Mutex<voice::Phase>,
+    voice_history: Mutex<voice_history::History>,
+    voice_list: Mutex<Option<voice::List>>, // 화면 아래에 기록 목록이 떠 있을 때
 }
 
 #[derive(Clone)]
@@ -124,6 +130,7 @@ enum Action {
     Copy, // 화면 영역의 글자를 클립보드로
     Page, // 마우스 아래 웹 페이지의 본문
     More, // 영역을 읽어 담기 목록에 더한다
+    Voice, // 음성 입력
 }
 
 /// 번역 언어 목록. 앞은 설정 값, 뒤는 그 언어로 쓴 이름.
@@ -263,6 +270,10 @@ fn api_key_or_settings(app: &AppHandle, settings: &Settings) -> Option<String> {
 }
 
 fn start(app: &AppHandle, action: Action) {
+    // 음성 입력은 누를 때마다 녹음을 시작하거나 끝내는 별도의 흐름이다.
+    if matches!(action, Action::Voice) {
+        return voice::press(app);
+    }
     let state = app.state::<AppState>();
     let settings = state.settings.lock().unwrap().clone();
     // 글자 복사는 기기에서만 처리해 API 키가 필요 없다. 다듬기는 형식을 고른 뒤에 확인한다.
@@ -321,7 +332,7 @@ fn start(app: &AppHandle, action: Action) {
         let input = tauri::async_runtime::spawn_blocking(move || match action {
             Action::Text | Action::Refine => selection::read().map(Input::Text),
             Action::Image | Action::Copy | Action::More => capture::select_region(&handle).map(Input::Image),
-            Action::Page => None,
+            Action::Page | Action::Voice => None,
         })
         .await
         .ok()
@@ -376,6 +387,22 @@ fn start(app: &AppHandle, action: Action) {
         }
         flow::launch(&app, flow::Job::new(input, chosen), settings, api_key, id);
     });
+}
+
+/// 음성으로 받아쓴 글을 번역창으로 보낸다. 바꿔 넣을 선택 글이 없으므로 결과를 보여주기만 한다.
+fn translate_spoken(app: &AppHandle, text: String, target: &str) {
+    let state = app.state::<AppState>();
+    let mut settings = state.settings.lock().unwrap().clone();
+    settings.language = target.into();
+    let Some(api_key) = api_key_or_settings(app, &settings) else { return };
+    let id = flow::begin(&state);
+    let _ = app.emit_to("main", "quiet", ()); // 읽던 소리를 멈춘다
+    state.history.lock().unwrap().archive();
+    *state.source.lock().unwrap() = None;
+    *state.view.lock().unwrap() = None;
+    state.codes.lock().unwrap().clear();
+    let chosen = Some(settings.language.clone());
+    flow::launch(app, flow::Job::new(Input::Text(text), chosen), settings, api_key, id);
 }
 
 /// 마우스 아래 페이지의 본문을 클립보드에 넣고 보여준다.
@@ -1161,6 +1188,7 @@ fn open_system_settings(app: AppHandle, pane: Fix) {
             "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
         }
         Fix::Screen => "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+        Fix::Microphone => "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
         Fix::Language => "x-apple.systempreferences:com.apple.Localization-Settings.extension",
         Fix::Intelligence => "x-apple.systempreferences:com.apple.Siri-Settings.extension",
         Fix::Capture | Fix::Settings | Fix::Image => return, // 시스템 설정 화면이 없는 동작
@@ -1225,7 +1253,7 @@ fn fit_settings(app: AppHandle, height: f64) {
             _ => 700.0,
         };
         // 사이드바의 항목이 다 보이는 높이는 남긴다.
-        let size = tauri::LogicalSize::new(700.0, height.clamp(260.0, limit.max(260.0)));
+        let size = tauri::LogicalSize::new(700.0, height.clamp(300.0, limit.max(300.0)));
         let _ = window.set_size(size);
         if window.is_visible().unwrap_or(false) {
             keep_on_screen(&window);
@@ -1280,6 +1308,7 @@ fn open_chatgpt_usage() {
 /// 단축키를 녹화하는 동안에는 전역 단축키를 끈다.
 #[tauri::command]
 fn pause_shortcuts(app: AppHandle) {
+    voice::watch_fn(&app, false);
     let _ = app.global_shortcut().unregister_all();
 }
 
@@ -1300,9 +1329,16 @@ fn register_shortcuts(app: &AppHandle, settings: &Settings) -> Result<(), String
     let copy = parse(&settings.copy_shortcut)?;
     let refine = parse(&settings.refine_shortcut)?;
     let page = parse(&settings.page_shortcut)?;
-    // 본문 가져오기는 macOS 에만 있다.
-    let count = if cfg!(target_os = "macos") { 5 } else { 4 };
-    let all = &[text, image, copy, refine, page][..count];
+    // Fn 은 따로 지켜보고, 같은 때에 ⌥⇧V 도 등록해 둔다.
+    let fn_key = cfg!(target_os = "macos") && settings.voice_shortcut == FN_KEY;
+    let voice = parse(if settings.voice_shortcut == FN_KEY { VOICE_BACKUP } else { &settings.voice_shortcut })?;
+    // 본문 가져오기와 음성 입력은 macOS 에만 있다.
+    let count = if cfg!(target_os = "macos") { 6 } else { 4 };
+    let mut all = &[text, image, copy, refine, page, voice][..count];
+    // ⌥⇧V 를 다른 기능에 쓰고 있으면 음성 입력은 Fn 만 쓴다.
+    if fn_key && all[..5].contains(&voice) {
+        all = &all[..5];
+    }
     if (1..all.len()).any(|i| all[i..].contains(&all[i - 1])) {
         return Err(tr(
             "같은 단축키가 있습니다.",
@@ -1313,11 +1349,14 @@ fn register_shortcuts(app: &AppHandle, settings: &Settings) -> Result<(), String
     }
     let manager = app.global_shortcut();
     manager.unregister_all().map_err(|e| e.to_string())?;
-    for (&shortcut, action) in all.iter().zip([Action::Text, Action::Image, Action::Copy, Action::Refine, Action::Page]) {
+    voice::watch_fn(app, fn_key);
+    for (&shortcut, action) in all.iter().zip([Action::Text, Action::Image, Action::Copy, Action::Refine, Action::Page, Action::Voice]) {
         manager
             .on_shortcut(shortcut, move |app, _, event| {
                 if event.state == ShortcutState::Pressed {
                     start(app, action);
+                } else if matches!(action, Action::Voice) {
+                    voice::release(app);
                 }
             })
             .map_err(|e| {
@@ -1417,7 +1456,9 @@ fn shortcut_item(
     label: &str,
     shortcut: &str,
 ) -> tauri::Result<MenuItem<tauri::Wry>> {
-    MenuItem::with_id(app, id, label, true, Some(shortcut))
+    // "Fn" 은 메뉴가 받지 못한다. 넘기면 만들 때가 아니라 나중에 오류가 나 앱이 꺼진다.
+    let accelerator = Some(shortcut).filter(|s| *s != FN_KEY);
+    MenuItem::with_id(app, id, label, true, accelerator)
         .or_else(|_| MenuItem::with_id(app, id, label, true, None::<&str>))
 }
 
@@ -1453,6 +1494,11 @@ fn tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         tr("마우스 아래 본문 가져오기", "Get Page Text Under Pointer", "Lấy nội dung dưới con trỏ"),
         &current.page_shortcut,
     )?;
+    // 메뉴는 Fn 을 단축키로 받지 않아, 열릴 때 오른쪽에 "Fn" 을 따로 적는다.
+    let voice_label = tr("음성 입력", "Voice Input", "Nhập bằng giọng nói");
+    let voice = shortcut_item(app, "voice", voice_label, &current.voice_shortcut)?;
+    #[cfg(target_os = "macos")]
+    apple::menu_badge(voice_label, if current.voice_shortcut == FN_KEY { "Fn" } else { "" });
     let languages = Submenu::new(app, tr("번역 언어", "Translate To", "Dịch sang"), true)?;
     for (value, name) in LANGUAGES {
         languages.append(&CheckMenuItem::with_id(
@@ -1473,11 +1519,12 @@ fn tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     )?;
     let first = PredefinedMenuItem::separator(app)?;
     let second = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&text, &refine, &capture, &copy, &page, &first, &languages, &second, &settings, &quit])?;
+    let menu = Menu::with_items(app, &[&text, &refine, &capture, &copy, &page, &voice, &first, &languages, &second, &settings, &quit])?;
     if !cfg!(target_os = "macos") {
         menu.remove(&page)?;
+        menu.remove(&voice)?;
     }
-    let below_actions = if cfg!(target_os = "macos") { 5 } else { 4 };
+    let below_actions = if cfg!(target_os = "macos") { 6 } else { 4 };
     let count = app.state::<AppState>().basket.lock().unwrap().len();
     if count > 0 {
         let label = format!("{} ({count})", tr("담기 목록", "Collected", "Danh sách đã gom"));
@@ -1606,6 +1653,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
             "capture" => start(app, Action::Image),
             "copy" => start(app, Action::Copy),
             "page" => start(app, Action::Page),
+            "voice" => start(app, Action::Voice),
             "basket" => open_basket(app),
             "recent" => flow::open_recent(app),
             "settings" => show_settings(app),
@@ -1622,6 +1670,11 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
 }
 
 pub fn run() {
+    // 켜져 있는 앱이 글자 인식 모델을 다시 준비하려고 띄운 프로세스. 창 없이 준비만 하고 끝난다.
+    #[cfg(target_os = "macos")]
+    if std::env::args().any(|a| a == "--prepare-ocr") {
+        return apple::prepare();
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
@@ -1705,6 +1758,9 @@ pub fn run() {
                 update: Mutex::new(None),
                 saving: AtomicBool::new(false),
                 page: Mutex::new(None),
+                voice: Mutex::new(voice::Phase::default()),
+                voice_history: Default::default(),
+                voice_list: Mutex::new(None),
             });
             i18n::set(settings.ui_language);
             apple::warm_up();

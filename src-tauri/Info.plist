@@ -2,4 +2,6 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>LSUIElement</key><true/>
+  <key>NSMicrophoneUsageDescription</key><string>Snapi records your voice only while you use voice input, and turns it into text on this Mac.</string>
+  <key>NSSpeechRecognitionUsageDescription</key><string>Snapi turns your voice into text on this Mac.</string>
 </dict></plist>

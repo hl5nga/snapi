@@ -140,6 +140,32 @@ public func stAppleRecognize(
     return encode(reply)
 }
 
+/// 모델만 준비하고 끝내는 실행 인자. lib.rs 의 run 이 받는다.
+private let prepareFlag = "--prepare-ocr"
+private let preparing = NSLock()
+
+/// 시스템이 앱의 캐시를 비우면 켜져 있던 앱은 글자 인식이 계속 실패한다(e5rtError 13).
+/// 새 프로세스가 모델을 다시 준비하면 이 프로세스도 다시 읽을 수 있다. 25초쯤 걸린다.
+private func prepareModels() {
+    guard !CommandLine.arguments.contains(prepareFlag), let app = Bundle.main.executableURL else { return }
+    preparing.lock()
+    defer { preparing.unlock() }
+    let process = Process()
+    process.executableURL = app
+    process.arguments = [prepareFlag]
+    let done = DispatchSemaphore(value: 0)
+    process.terminationHandler = { _ in done.signal() }
+    guard (try? process.run()) != nil else { return }
+    if done.wait(timeout: .now() + 120) == .timedOut { process.terminate() }
+}
+
+private func unreadable(_ words: Words) -> Failure {
+    Failure(message: words(
+        "글자 인식을 준비하지 못했습니다.\nSnapi를 종료하고 다시 실행해 주세요.",
+        "Text recognition could not be prepared.\nQuit Snapi and open it again.",
+        "Không chuẩn bị được nhận dạng chữ.\nHãy thoát Snapi rồi mở lại."))
+}
+
 /// 새로 설치한 앱의 첫 글자 인식은 시스템이 모델을 준비하느라 수십 초 걸린다. 앱을 켤 때 미리 한 번 읽어 둔다.
 @_cdecl("st_apple_warm_up")
 public func stAppleWarmUp() {
@@ -265,7 +291,12 @@ private func recognize(_ png: Data, _ words: Words) throws -> String {
     let request = VNRecognizeTextRequest()
     request.recognitionLevel = .accurate
     request.automaticallyDetectsLanguage = true
-    try VNImageRequestHandler(data: png).perform([request])
+    do {
+        try VNImageRequestHandler(data: png).perform([request])
+    } catch {
+        prepareModels()
+        do { try VNImageRequestHandler(data: png).perform([request]) } catch { throw unreadable(words) }
+    }
     let lines = (request.results ?? []).compactMap { observation in
         observation.topCandidates(1).first.map { (text: $0.string, box: observation.boundingBox) }
     }
@@ -362,7 +393,14 @@ public func stAppleExtract(_ data: UnsafePointer<UInt8>, _ length: Int, _ ui: Un
     let task = Task.detached {
         do {
             if #available(macOS 26.0, *) {
-                (result.value.blocks, result.value.lines) = try await document(input)
+                do {
+                    (result.value.blocks, result.value.lines) = try await document(input)
+                } catch {
+                    prepareModels()
+                    do {
+                        (result.value.blocks, result.value.lines) = try await document(input)
+                    } catch { throw unreadable(words) }
+                }
             }
             // 이전 macOS 이거나 문서 인식이 아무것도 못 찾으면 일반 글자 인식을 쓴다.
             if result.value.blocks.isEmpty {
@@ -579,4 +617,55 @@ private func todoSchema() throws -> GenerationSchema {
 public func stAppleSchemaOk() -> Bool {
     guard #available(macOS 26.0, *) else { return true }
     return (try? todoSchema()) != nil
+}
+
+/// 번역 한 낱말에서 영어 낱말 하나만 남긴다. 관사는 떼고, 맞춤법 검사기에 없는 말("majihae")은 버린다.
+private func englishWord(_ translated: String, language: String) -> String {
+    var word = translated.trimmingCharacters(in: CharacterSet(charactersIn: " .!?,"))
+    for article in ["A ", "An ", "The "] where word.hasPrefix(article) { word = String(word.dropFirst(article.count)) }
+    guard !word.isEmpty, word.allSatisfy({ $0.isASCII && ($0.isLetter || $0 == "-") }) else { return "" }
+    let real = { (w: String) in
+        NSSpellChecker.shared.checkSpelling(
+            of: w, startingAt: 0, language: language, wrap: false, inSpellDocumentWithTag: 0, wordCount: nil
+        ).location == NSNotFound
+    }
+    // "Sprint"는 "sprint"로, "GitHub"처럼 대문자가 섞였거나 고유 이름이면 그대로 둔다.
+    let lower = word.lowercased()
+    if word.dropFirst() == lower.dropFirst() && real(lower) { return lower }
+    return real(word) ? word : ""
+}
+
+private final class EnglishBox: @unchecked Sendable {
+    var value: [String]?
+}
+
+/// 한글 낱말 목록(JSON)을 영어 낱말 목록으로 바꾼다. 언어팩이 없거나 늦으면 NULL.
+@_cdecl("st_apple_english")
+public func stAppleEnglish(_ json: UnsafePointer<CChar>) -> UnsafeMutablePointer<CChar>? {
+    guard #available(macOS 26.0, *),
+        let words = try? JSONDecoder().decode([String].self, from: Data(String(cString: json).utf8))
+    else { return nil }
+    let done = DispatchSemaphore(value: 0)
+    let box = EnglishBox()
+    let task = Task.detached {
+        defer { done.signal() }
+        let pair = await resolve(Locale.Language(identifier: "ko"), Locale.Language(identifier: "en"))
+        guard pair.status == .installed else { return }
+        let requests = words.enumerated().map { TranslationSession.Request(sourceText: $1, clientIdentifier: String($0)) }
+        let session = TranslationSession(installedSource: pair.source, target: pair.target)
+        guard let responses = try? await session.translations(from: requests) else { return }
+        var english = [String](repeating: "", count: words.count)
+        for response in responses {
+            if let index = response.clientIdentifier.flatMap(Int.init), english.indices.contains(index) {
+                english[index] = englishWord(response.targetText, language: "en")
+            }
+        }
+        box.value = english
+    }
+    if done.wait(timeout: .now() + 5) == .timedOut {
+        task.cancel()
+        return nil
+    }
+    guard let english = box.value, let data = try? JSONEncoder().encode(english) else { return nil }
+    return strdup(String(decoding: data, as: UTF8.self))
 }

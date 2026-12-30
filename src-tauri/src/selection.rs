@@ -3,7 +3,7 @@
 //! Windows 는 Ctrl+C 방식만 쓴다.
 
 #[cfg(target_os = "macos")]
-pub use mac::{copy_text, ensure_permission, has_permission, origin, read, replace};
+pub use mac::{copy_text, ensure_permission, has_permission, insert, origin, read, replace};
 
 #[cfg(windows)]
 #[path = "windows/selection.rs"]
@@ -31,6 +31,12 @@ pub fn replace(_: i32, _: &str, _: &str) -> bool {
 
 #[cfg(not(any(target_os = "macos", windows)))]
 pub fn copy_text(_: &str) {}
+
+/// 음성 입력은 macOS 에만 있다.
+#[cfg(not(target_os = "macos"))]
+pub fn insert(_: i32, _: &str) -> bool {
+    false
+}
 
 /// 붙여 넣을 글은 원래 선택의 앞뒤 공백·줄바꿈을 그대로 둔다.
 #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
@@ -181,6 +187,29 @@ mod mac {
         copy_text(&super::keep_edges(original, replacement));
         let ours = pasteboard.changeCount();
         let pasted = in_front() && press_command(KEY_V).is_some();
+        sleep(Duration::from_millis(500)); // 앱이 클립보드를 읽은 뒤에 되돌린다
+        if pasted && pasteboard.changeCount() == ours {
+            restore(&pasteboard, saved);
+        }
+        pasted
+    }
+
+    #[link(name = "Carbon", kind = "framework")]
+    extern "C" {
+        fn IsSecureEventInputEnabled() -> u8;
+    }
+
+    /// 그 앱이 아직 앞에 있으면 커서 자리에 붙여 넣는다. 암호 칸에서는 넣지 않는다. Enter 는 누르지 않는다.
+    pub fn insert(pid: i32, text: &str) -> bool {
+        wait_for_modifiers();
+        if front().is_none_or(|(front, _)| front != pid) || unsafe { IsSecureEventInputEnabled() } != 0 {
+            return false;
+        }
+        let pasteboard = NSPasteboard::generalPasteboard();
+        let saved = backup(&pasteboard);
+        copy_text(text);
+        let ours = pasteboard.changeCount();
+        let pasted = press_command(KEY_V).is_some();
         sleep(Duration::from_millis(500)); // 앱이 클립보드를 읽은 뒤에 되돌린다
         if pasted && pasteboard.changeCount() == ours {
             restore(&pasteboard, saved);

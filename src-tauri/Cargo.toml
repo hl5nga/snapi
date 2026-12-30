@@ -1,6 +1,6 @@
 [package]
 name = "snapi"
-version = "0.4.1"
+version = "0.5.0"
 edition = "2021"
 license = "GPL-3.0-only"
 
@@ -21,7 +21,7 @@ reqwest = { version = "0.12", features = ["json"] }
 base64 = "0.22"
 sha2 = "0.10"
 getrandom = "0.2"
-tokio = { version = "1", features = ["sync"] }
+tokio = { version = "1", features = ["sync", "time"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 tauri-plugin-dialog = "2"
 rust_xlsxwriter = "0.107.0"

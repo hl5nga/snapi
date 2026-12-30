@@ -90,6 +90,20 @@ pub struct Style {
     pub how: String,
 }
 
+/// 받아쓴 글을 다듬는 방법. 하나만 고른다.
+#[derive(Clone, Copy, Default, Serialize, Deserialize, Debug, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum VoiceTidy {
+    #[default]
+    #[serde(alias = "words")] // 없앤 "영어 단어 바꾸기"를 골라 둔 설정
+    Off,
+    Gemini, // 받아쓴 글을 Gemini 에 보내 다듬는다
+}
+
+pub const FN_KEY: &str = "Fn";
+/// Fn 이 없는 키보드에서도 쓸 수 있게 함께 등록하는 단축키
+pub const VOICE_BACKUP: &str = "Alt+Shift+KeyV";
+
 const MOST_STYLES: usize = 20;
 const LONGEST_NAME: usize = 30;
 const LONGEST_HOW: usize = 300;
@@ -120,6 +134,11 @@ pub struct Settings {
     pub copy_shortcut: String,
     pub refine_shortcut: String,
     pub page_shortcut: String,
+    pub voice_shortcut: String,
+    pub voice_language: String, // 음성 입력에서 말하는 언어: "Korean", "English". 비어 있으면 화면·번역 언어를 따른다
+    pub voice_tidy: VoiceTidy,  // 받아쓴 글을 다듬는 방법. 기본은 사용 안 함
+    pub voice_sound: bool,      // 음성 입력의 시작·완료·시간 임박 효과음
+    pub voice_english: bool,    // 한글로 받아써진 영어 낱말을 영어로 쓴다. 기본은 꺼짐
 }
 
 /// Windows 에서 Alt+Shift 는 입력 언어 전환이라 Ctrl+Alt 를 쓴다.
@@ -161,6 +180,12 @@ impl Default for Settings {
             copy_shortcut: shortcut("M"),
             refine_shortcut: shortcut("Y"),
             page_shortcut: "Alt+Shift+KeyH".into(),
+            // Fn 은 macOS 에서만 감지한다. Fn 을 골라도 VOICE_BACKUP 은 함께 동작한다.
+            voice_shortcut: if cfg!(target_os = "macos") { FN_KEY } else { VOICE_BACKUP }.into(),
+            voice_language: String::new(),
+            voice_tidy: VoiceTidy::Off,
+            voice_sound: true,
+            voice_english: false,
         }
     }
 }
@@ -171,6 +196,18 @@ impl Settings {
             Provider::Claude => &self.claude_model,
             Provider::Gemini => &self.gemini_model,
             Provider::ChatGpt => &self.openai_model,
+        }
+    }
+
+    /// 음성 인식에 쓸 지역 코드
+    pub fn voice_locale(&self) -> &'static str {
+        // 시스템 첫 언어가 영어여도 Snapi 를 한국어로 쓰면 한국어로 말한다.
+        let korean = self.ui_language == UiLanguage::Ko || self.language == "Korean";
+        match self.voice_language.as_str() {
+            "Korean" => "ko-KR",
+            "English" => "en-US",
+            _ if korean => "ko-KR",
+            _ => "en-US",
         }
     }
 
@@ -425,6 +462,31 @@ mod tests {
     }
 
     #[test]
+    fn spoken_language_follows_korean_screen_or_translation() {
+        let locale = |voice: &str, ui_language, language: &str| {
+            Settings { voice_language: voice.into(), ui_language, language: language.into(), ..Default::default() }.voice_locale()
+        };
+        assert_eq!(locale("", UiLanguage::Ko, "English"), "ko-KR");
+        assert_eq!(locale("", UiLanguage::En, "Korean"), "ko-KR");
+        assert_eq!(locale("", UiLanguage::En, "Vietnamese"), "en-US");
+        assert_eq!(locale("English", UiLanguage::Ko, "Korean"), "en-US");
+    }
+
+    // 화면에 없는 id 를 찾으면 그 줄에서 스크립트가 멈춰 메뉴 전환까지 안 된다.
+    #[test]
+    fn settings_page_has_every_element_the_script_uses() {
+        let script = include_str!("../../ui/settings.js");
+        let page = include_str!("../../ui/settings.html");
+        let missing: Vec<_> = script
+            .split("$(\"")
+            .skip(1)
+            .filter_map(|part| part.split('"').next())
+            .filter(|id| !page.contains(&format!("id=\"{id}\"")))
+            .collect();
+        assert!(missing.is_empty(), "{missing:?}");
+    }
+
+    #[test]
     fn missing_fields_fall_back_to_defaults() {
         let s: Settings =
             serde_json::from_str(r#"{"language":"English","provider":"gemini"}"#).unwrap();
@@ -432,5 +494,9 @@ mod tests {
         assert_eq!(s.engine, if crate::apple::available() { Engine::Apple } else { Engine::Ai });
         assert_eq!(s.model(), "gemini-3.8-flash");
         assert_eq!(s.text_shortcut, shortcut("T"));
+        assert_eq!(s.voice_tidy, VoiceTidy::Off);
+        assert!(s.voice_sound);
+        assert!(!s.voice_english);
+        assert_eq!(serde_json::from_str::<VoiceTidy>("\"words\"").unwrap(), VoiceTidy::Off);
     }
 }

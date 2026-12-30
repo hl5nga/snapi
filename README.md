@@ -2,7 +2,7 @@
 
 <img src="src-tauri/icons/icon.png" width="128" alt="Snapi logo">
 
-Snapi is a menu bar app that translates the text you select, or any area of your screen. It also copies text and tables out of images, reads QR codes, and turns what it reads into summaries and to-do lists.
+Snapi is a menu bar app that translates the text you select, or any area of your screen. It also types what you say (Korean or English), copies text and tables out of images, reads QR codes, and turns what it reads into summaries and to-do lists.
 
 - Runs on **macOS 13 or later**, plus an early **Windows** version
 - Interface in English, Korean and Vietnamese
@@ -18,6 +18,7 @@ Snapi is a menu bar app that translates the text you select, or any area of your
 | `⌥⇧I` | `Ctrl+Alt+I` | Translate an area of the screen |
 | `⌥⇧M` | `Ctrl+Alt+M` | Copy the text in an area of the screen |
 | `⌥⇧H` | – | Get the table or article text under the pointer on a web page |
+| `Fn` or `⌥⇧V` | – | Voice input: press to speak, press again to type it at the cursor |
 
 You can change these in Settings. The result window has its own shortcuts, shown on its buttons; press `⌘/` to list them all. See the [full shortcut guide](docs/GUIDE.md) (in Korean).
 
@@ -32,9 +33,19 @@ You can change these in Settings. The result window has its own shortcuts, shown
 - **Streaming and history.** AI translations appear as they arrive. The last 20 are kept in memory until you quit.
 - **Listen.** Hear the translation in a system voice.
 
+### Speak instead of typing
+Voice input needs macOS 26 or later and understands Korean or English, whichever you pick in Settings.
+
+- **Press `Fn`, speak, press `Fn` again** and the text is typed at the cursor. You can also hold the key and release it. `Esc` cancels, and Snapi never presses Enter.
+- **Press `T` while listening** to open the result in the translation window instead of typing it: Korean is translated into English, anything else into Korean.
+- **A floating bar** at the bottom of the screen shows that Snapi is listening. Recording stops at 2 minutes, with a warning 10 seconds before. Sound effects can be turned off.
+- **Reuse what you said.** Say only “history” (목록) to pick one of your last five dictations, or “previous” (전 꺼), “second previous” (전전 꺼) or “third previous” to type one again. Up to 10 are kept in memory until you quit.
+- **Foreign words in original spelling** (optional, Korean speech only) writes English words that were taken down in Hangul in English, for example 버튼 as “button”. It runs on your Mac, needs the English translation language, and can be wrong.
+- **AI tidy** (optional) sends the transcribed text, not the audio, to Gemini with your API key to clean it up. If that takes more than 3 seconds, the text is typed as heard.
+
 ### Copy from the screen
-- **Tables** paste into Excel or Google Sheets as separate cells, and can be saved as CSV or Excel files (macOS 26 or later). Lists that stack a price, change and percentage, such as stock watchlists, are split into columns.*
-- **Whole web tables.** Point at a table on a web page and press `⌥⇧H` to copy all of its rows, including the ones off screen. Save it as CSV or Excel, or press **Wider** to get the article text instead. If the page loads rows as you scroll, scroll to the end first.*
+- **Tables** paste into Excel or Google Sheets as separate cells, and can be saved as CSV or Excel files (macOS 26 or later). Lists that stack a price, change and percentage, such as stock watchlists, are split into columns.
+- **Whole web tables.** Point at a table on a web page and press `⌥⇧H` to copy all of its rows, including the ones off screen. Save it as CSV or Excel, or press **Wider** to get the article text instead. If the page loads rows as you scroll, scroll to the end first.
 - **Add More** joins several captures into one, dropping repeated lines and table headers.
 - **QR codes and barcodes** in the area are shown too. Links open only when you click them, and Wi-Fi passwords stay hidden.
 
@@ -42,8 +53,6 @@ You can change these in Settings. The result window has its own shortcuts, shown
 - **Summary and to-dos.** Copy the to-dos you pick as a checklist or table, or save the ones with a due date as a calendar file (`.ics`).
 - **Web page text.** `⌥⇧H` skips images, menus and sidebars. Select a starting point first to read from there to the end of the article.
 - **Appearance.** Six themes, adjustable opacity and three window widths.
-
-\* Added in version 0.4.1.
 
 ## Platform support
 
@@ -55,6 +64,7 @@ You can change these in Settings. The result window has its own shortcuts, shown
 | Table recognition | Yes | – | – |
 | QR codes and barcodes | Yes | Yes | Yes |
 | Web page text and tables | Yes | Yes | – |
+| Voice input | Yes | – | – |
 | Summary, to-dos and refining with an AI model | Yes | Yes | Yes |
 | Summary and to-dos on the device | With Apple Intelligence | – | – |
 | Refining on the device | With Apple Intelligence | – | – |
@@ -84,7 +94,8 @@ Snapi guides you through these on first launch.
 
 | Permission | Used for |
 |---|---|
-| Device Control and Data Access (Accessibility on earlier versions) | Reading the selected text, replacing it, and reading web page text |
+| Device Control and Data Access (Accessibility on earlier versions) | Reading the selected text, replacing it, reading web page text, and typing dictated text |
+| Microphone | Voice input. Recording happens only while you use it |
 | Screen & System Audio Recording (Screen Recording on earlier versions) | Reading an area of the screen. Restart Snapi after allowing it |
 
 ## Set up translation
@@ -99,6 +110,7 @@ Snapi guides you through these on first launch.
 
 - Apple translation, text recognition, code reading and on-device summaries stay on your device.
 - With an AI model, the text is sent to the provider you chose. On a Mac, a screen image is sent only when you click **Retry with Image** or **Send Image**. On Windows, translating a screen area always sends the image.
+- Voice is turned into text on your Mac, and the recording is deleted as soon as it is read. Audio is never sent anywhere; the text goes to Gemini only if you turn on AI tidy, and to your translation engine if you press `T`.
 - API keys and sign-in tokens are stored only in the macOS Keychain or Windows Credential Manager.
 - Captured images are deleted as soon as they are read.
 - The update check asks GitHub for the latest version number and sends no personal data. As with any request, GitHub sees your IP address.

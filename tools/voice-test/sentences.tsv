@@ -1,0 +1,30 @@
+ko01	ko	내일 오후 3시에 회의실에서 만날까요?
+ko02	ko	음 그러니까 이번 주 금요일까지 견적서를 보내 주세요
+ko03	ko	약속은 7시 아니 6시로 바꿔 주세요
+ko04	ko	어 지난번에 말씀드린 계약 조건은 다시 확인해 보겠습니다
+ko05	ko	장보기 목록은 우유, 계란, 사과, 그리고 커피 원두
+ko06	ko	총 금액은 125만 원이고 부가세는 별도입니다
+ko07	ko	김민수 팀장님께 회의 자료를 전달해 드렸습니다
+ko08	ko	이 메일에 답장하지 말고 먼저 내부에서 검토합시다
+ko09	ko	서버 점검은 12월 31일 밤 11시부터 1시간 동안 진행합니다
+ko10	ko	그 음 사실은 일정이 조금 밀릴 것 같아요
+ko11	ko	보고서 초안을 다 쓰면 저한테 먼저 보여 주세요
+ko12	ko	하노이 지점 직원들에게도 공지해 주세요
+mx01	mix	이번 sprint 에서 login bug 를 먼저 fix 합시다
+mx02	mix	Slack 에 meeting link 올려 주세요
+mx03	mix	그 API key 는 keychain 에 저장해야 해요
+mx04	mix	GitHub 에 pull request 올렸으니 review 부탁해요
+mx05	mix	Snapi 의 새 release 는 다음 주에 배포할게요
+mx06	mix	음 dashboard 의 loading 속도가 너무 느려요
+mx07	mix	Zalo 로 invoice PDF 를 보내 드렸습니다
+mx08	mix	MacBook 에서 screenshot 찍어서 공유해 줘
+en01	en	Can we meet at 3 PM tomorrow in the conference room?
+en02	en	Um, so please send me the quote by this Friday.
+en03	en	Let's meet at 7, no, make that 6.
+en04	en	I reviewed the contract and I have two questions.
+en05	en	The shopping list is milk, eggs, apples, and coffee beans.
+en06	en	The total is 1,250 dollars, not including tax.
+en07	en	Please don't reply to this email yet.
+en08	en	Uh, I think the schedule might slip a little.
+en09	en	I pushed the fix to GitHub, so please review the pull request.
+en10	en	The server maintenance starts at 11 PM on December 31st.

@@ -55,15 +55,173 @@ pub fn translate(_: Input, language: &str) -> Result<Translation, Failure> {
     .into())
 }
 
+/// 한글 낱말마다 영어 낱말 하나(아니면 빈 글)를 돌려준다. 영어 언어팩이 없으면 None.
+#[cfg(target_os = "macos")]
+pub fn english_words(words: &[String]) -> Option<Vec<String>> {
+    use std::ffi::{c_char, CStr, CString};
+    extern "C" {
+        fn st_apple_english(json: *const c_char) -> *mut c_char;
+        fn st_apple_free(pointer: *mut c_char);
+    }
+    let json = CString::new(serde_json::to_string(words).ok()?).ok()?;
+    let pointer = unsafe { st_apple_english(json.as_ptr()) };
+    if pointer.is_null() {
+        return None;
+    }
+    let reply = serde_json::from_str(&unsafe { CStr::from_ptr(pointer) }.to_string_lossy()).ok();
+    unsafe { st_apple_free(pointer) };
+    reply
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn english_words(_: &[String]) -> Option<Vec<String>> {
+    None
+}
+
+/// 음성 입력의 답: 받아쓴 글 또는 실패
+#[cfg(target_os = "macos")]
+fn voice_reply(pointer: *mut std::ffi::c_char) -> Result<String, Failure> {
+    extern "C" {
+        fn st_apple_free(pointer: *mut std::ffi::c_char);
+    }
+    #[derive(serde::Deserialize)]
+    struct Reply {
+        text: String,
+        error: Option<String>,
+        fix: Option<crate::translator::Fix>,
+    }
+    if pointer.is_null() {
+        return Ok(String::new());
+    }
+    let json = unsafe { std::ffi::CStr::from_ptr(pointer) }.to_string_lossy().into_owned();
+    unsafe { st_apple_free(pointer) };
+    let reply: Reply = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+    match reply.error {
+        Some(message) => Err(Failure { message, fix: reply.fix, engine: None }),
+        None => Ok(reply.text),
+    }
+}
+
+/// 마이크 녹음을 시작한다.
+#[cfg(target_os = "macos")]
+pub fn voice_start() -> Result<(), Failure> {
+    extern "C" {
+        fn st_voice_start(ui: *const std::ffi::c_char) -> *mut std::ffi::c_char;
+    }
+    let ui = std::ffi::CString::new(i18n::current().code()).map_err(|e| e.to_string())?;
+    voice_reply(unsafe { st_voice_start(ui.as_ptr()) }).map(|_| ())
+}
+
+/// 녹음을 끝내고 받아쓴 글을 돌려준다. 메인 스레드에서 부르지 않는다.
+#[cfg(target_os = "macos")]
+pub fn voice_stop(locale: &str) -> Result<String, Failure> {
+    extern "C" {
+        fn st_voice_stop(language: *const std::ffi::c_char, ui: *const std::ffi::c_char) -> *mut std::ffi::c_char;
+    }
+    let locale = std::ffi::CString::new(locale).map_err(|e| e.to_string())?;
+    let ui = std::ffi::CString::new(i18n::current().code()).map_err(|e| e.to_string())?;
+    voice_reply(unsafe { st_voice_stop(locale.as_ptr(), ui.as_ptr()) })
+}
+
+#[cfg(target_os = "macos")]
+pub fn voice_cancel() {
+    extern "C" {
+        fn st_voice_cancel();
+    }
+    unsafe { st_voice_cancel() }
+}
+
+/// Fn 키를 지켜보기 시작한다. 여러 번 불러도 한 번만 건다.
+#[cfg(target_os = "macos")]
+pub fn fn_watch(callback: extern "C" fn(i32)) {
+    extern "C" {
+        fn st_fn_watch(callback: extern "C" fn(i32));
+    }
+    unsafe { st_fn_watch(callback) }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn fn_watch(_: extern "C" fn(i32)) {}
+
+/// 음성 입력 효과음. 0 시작, 1 완료, 2 시간 임박
+#[cfg(target_os = "macos")]
+pub fn sound(kind: i32) {
+    extern "C" {
+        fn st_sound(kind: i32);
+    }
+    unsafe { st_sound(kind) }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn sound(_: i32) {}
+
+/// 메뉴가 열릴 때 이름이 title 인 항목 오른쪽에 badge 를 적게 한다. badge 가 비면 적지 않는다.
+#[cfg(target_os = "macos")]
+pub fn menu_badge(title: &str, badge: &str) {
+    extern "C" {
+        fn st_menu_badge(title: *const std::ffi::c_char, badge: *const std::ffi::c_char);
+    }
+    let (Ok(title), Ok(badge)) = (std::ffi::CString::new(title), std::ffi::CString::new(badge)) else { return };
+    unsafe { st_menu_badge(title.as_ptr(), badge.as_ptr()) }
+}
+
+/// 화면 아래 목록의 줄을 눌렀을 때 부를 함수
+#[cfg(target_os = "macos")]
+pub fn indicator_picks(callback: extern "C" fn(i32)) {
+    extern "C" {
+        fn st_indicator_picks(callback: extern "C" fn(i32));
+    }
+    unsafe { st_indicator_picks(callback) }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn indicator_picks(_: extern "C" fn(i32)) {}
+
+/// 화면 아래 표시를 바꾼다. state: 0 숨김, 1 듣는 중, 2 처리 중, 3 알림, 4 목록(label 은 한 줄에 하나), 5 시간 임박
+#[cfg(target_os = "macos")]
+pub fn indicator(state: i32, theme: &str, label: &str, quiet: &str) {
+    use std::ffi::{c_char, CString};
+    extern "C" {
+        fn st_indicator(state: i32, theme: *const c_char, label: *const c_char, quiet: *const c_char);
+    }
+    let text = |s: &str| CString::new(s.replace('\0', "")).unwrap_or_default();
+    let (theme, label, quiet) = (text(theme), text(label), text(quiet));
+    unsafe { st_indicator(state, theme.as_ptr(), label.as_ptr(), quiet.as_ptr()) }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn indicator(_: i32, _: &str, _: &str, _: &str) {}
+
+#[cfg(not(target_os = "macos"))]
+pub fn voice_start() -> Result<(), Failure> {
+    Err(tr("음성 입력은 macOS 에서만 쓸 수 있습니다.", "Voice input is only available on macOS.", "Nhập bằng giọng nói chỉ có trên macOS.").to_string().into())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn voice_stop(_: &str) -> Result<String, Failure> {
+    Ok(String::new())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn voice_cancel() {}
+
 /// 첫 글자 인식이 오래 걸리지 않게 뒤에서 미리 준비한다.
 pub fn warm_up() {
+    // 시스템이 캐시를 비우면 읽기가 실패하므로 켜져 있는 동안에도 가끔 확인한다. 준비돼 있으면 1초도 걸리지 않는다.
     #[cfg(target_os = "macos")]
-    {
-        extern "C" {
-            fn st_apple_warm_up();
-        }
-        std::thread::spawn(|| unsafe { st_apple_warm_up() });
+    std::thread::spawn(|| loop {
+        prepare();
+        std::thread::sleep(std::time::Duration::from_secs(30 * 60));
+    });
+}
+
+/// 글자 인식 모델을 준비한다. 처음이거나 시스템이 캐시를 비웠으면 수십 초 걸린다.
+#[cfg(target_os = "macos")]
+pub fn prepare() {
+    extern "C" {
+        fn st_apple_warm_up();
     }
+    unsafe { st_apple_warm_up() }
 }
 
 /// 이미지의 글자를 기기 안에서 읽는다.
@@ -398,12 +556,9 @@ mod code_tests {
     #[test]
     #[ignore]
     fn warm_up_makes_reading_fast() {
-        extern "C" {
-            fn st_apple_warm_up();
-        }
         for _ in 0..2 {
             let start = std::time::Instant::now();
-            unsafe { st_apple_warm_up() };
+            super::prepare();
             println!("warm up {:?}", start.elapsed());
         }
     }
