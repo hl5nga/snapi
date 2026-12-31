@@ -56,6 +56,30 @@ private final class Recording: @unchecked Sendable {
 
 private let recording = Recording()
 
+/// 마지막으로 받아 적은 녹음의 길이(초)와 가장 큰 소리(0...1). 받아 적기와 같은 스레드에서 읽는다.
+private final class Last: @unchecked Sendable {
+    var seconds = 0.0
+    var peak = 0.0
+}
+
+private let last = Last()
+
+private func measure(_ url: URL) {
+    last.seconds = 0
+    last.peak = 0
+    guard let file = try? AVAudioFile(forReading: url), file.length > 0,
+          let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)),
+          (try? file.read(into: buffer)) != nil, let samples = buffer.floatChannelData?[0] else { return }
+    last.seconds = Double(file.length) / file.processingFormat.sampleRate
+    last.peak = Double((0..<Int(buffer.frameLength)).reduce(Float(0)) { max($0, abs(samples[$1])) })
+}
+
+@_cdecl("st_voice_seconds")
+public func stVoiceSeconds() -> Double { last.seconds }
+
+@_cdecl("st_voice_peak")
+public func stVoicePeak() -> Double { last.peak }
+
 func voiceLevel() -> CGFloat {
     recording.level()
 }
@@ -108,6 +132,7 @@ public func stVoiceStop(_ language: UnsafePointer<CChar>, _ ui: UnsafePointer<CC
     let identifier = String(cString: language)
     let ui = String(cString: ui)
     guard #available(macOS 26.0, *), let url = recording.finish() else { return encode(VoiceReply()) }
+    measure(url)
     let box = Box()
     let done = DispatchSemaphore(value: 0)
     let task = Task.detached {
@@ -182,4 +207,51 @@ public func stFnWatch(_ callback: @escaping @convention(c) (Int32) -> Void) {
             return event
         }
     }
+}
+
+// MARK: - 발음 연습의 듣기
+
+// 화면(webview)의 음성 기능은 내려받은 고급·프리미엄 음성을 보여주지 않아 AVSpeechSynthesizer 를 쓴다.
+private final class Speaker: @unchecked Sendable {
+    let synthesizer = AVSpeechSynthesizer() // 메인 스레드에서만 다룬다
+}
+
+private let speaker = Speaker()
+
+private struct SpeechVoice: Encodable {
+    let id: String
+    let name: String
+    let language: String
+    let quality: Int // 1 기본, 2 고급, 3 프리미엄
+}
+
+/// language("ko", "en")의 음성 목록(JSON). 효과음 같은 음성과 기계음은 뺀다.
+@_cdecl("st_tts_voices")
+public func stTtsVoices(_ language: UnsafePointer<CChar>) -> UnsafeMutablePointer<CChar>? {
+    let prefix = String(cString: language) + "-"
+    let voices = AVSpeechSynthesisVoice.speechVoices()
+        .filter { $0.language.hasPrefix(prefix) && !$0.identifier.contains("eloquence") && !$0.identifier.contains("speech.synthesis") }
+        .map { SpeechVoice(id: $0.identifier, name: $0.name, language: $0.language, quality: $0.quality.rawValue) }
+    let json = (try? JSONEncoder().encode(voices)) ?? Data("[]".utf8)
+    return strdup(String(decoding: json, as: UTF8.self))
+}
+
+/// rate 는 보통을 1 로 본다.
+@_cdecl("st_tts_speak")
+public func stTtsSpeak(_ text: UnsafePointer<CChar>, _ voice: UnsafePointer<CChar>, _ rate: Float) {
+    let text = String(cString: text), voice = String(cString: voice)
+    DispatchQueue.main.async {
+        speaker.synthesizer.stopSpeaking(at: .immediate)
+        let utterance = AVSpeechUtterance(string: text)
+        utterance.voice = AVSpeechSynthesisVoice(identifier: voice)
+        // 기본값(0.5) 근처에서는 값이 조금만 달라도 빠르기가 크게 달라진다.
+        let speed = AVSpeechUtteranceDefaultSpeechRate * (rate < 1 ? 0.5 + rate / 2 : 1 + (rate - 1) / 2)
+        utterance.rate = min(max(speed, AVSpeechUtteranceMinimumSpeechRate), AVSpeechUtteranceMaximumSpeechRate)
+        speaker.synthesizer.speak(utterance)
+    }
+}
+
+@_cdecl("st_tts_stop")
+public func stTtsStop() {
+    DispatchQueue.main.async { speaker.synthesizer.stopSpeaking(at: .immediate) }
 }

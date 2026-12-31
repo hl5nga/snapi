@@ -2,7 +2,7 @@
 
 <img src="src-tauri/icons/icon.png" width="128" alt="Snapi logo">
 
-Snapi is a menu bar app that translates the text you select, or any area of your screen. It also types what you say (Korean or English), copies text and tables out of images, reads QR codes, and turns what it reads into summaries and to-do lists.
+Snapi is a menu bar app that translates the text you select, or any area of your screen. It also types what you say (Korean or English), helps you practise pronunciation, copies text and tables out of images, reads QR codes, and turns what it reads into summaries and to-do lists.
 
 - Runs on **macOS 13 or later**, plus an early **Windows** version
 - Interface in English, Korean and Vietnamese
@@ -34,7 +34,7 @@ You can change these in Settings. The result window has its own shortcuts, shown
 - **Listen.** Hear the translation in a system voice.
 
 ### Speak instead of typing
-Voice input needs macOS 26 or later and understands Korean or English, whichever you pick in Settings.
+Voice input needs macOS 26 or later and understands Korean or English. It follows your current input source, shown as 한 or A on the floating bar, or you can fix it to one language in Settings.
 
 - **Press `Fn`, speak, press `Fn` again** and the text is typed at the cursor. You can also hold the key and release it. `Esc` cancels, and Snapi never presses Enter.
 - **Press `T` while listening** to open the result in the translation window instead of typing it: Korean is translated into English, anything else into Korean.
@@ -42,6 +42,17 @@ Voice input needs macOS 26 or later and understands Korean or English, whichever
 - **Reuse what you said.** Say only “history” (목록) to pick one of your last five dictations, or “previous” (전 꺼), “second previous” (전전 꺼) or “third previous” to type one again. Up to 10 are kept in memory until you quit.
 - **Foreign words in original spelling** (optional, Korean speech only) writes English words that were taken down in Hangul in English, for example 버튼 as “button”. It runs on your Mac, needs the English translation language, and can be wrong.
 - **AI tidy** (optional) sends the transcribed text, not the audio, to Gemini with your API key to clean it up. If that takes more than 3 seconds, the text is typed as heard.
+
+### Practise pronunciation
+Choose **Pronunciation Practice…** in the menu bar (macOS 26 or later, Korean or English).
+
+- Practise **words or sentences**: built-in lists, your own, or the ones you often miss.
+- **Listen** with a voice on your Mac, including enhanced and premium voices you have downloaded, at three speeds. Then speak and compare what was recognized with what you meant to say.
+- Words (English) or letters (Korean) that came out differently are marked in red, with a match score. **Hear missed words** plays just those.
+- **AI Pronunciation Guide** (optional) explains how to say the missed words, using your Claude, Gemini or ChatGPT setup.
+- `Space` starts and stops recording, the arrow keys move between items, and `Esc` cancels.
+
+This compares recognized text, not sounds. The recognizer may silently correct a word, so a full match does not prove the pronunciation was exact.
 
 ### Copy from the screen
 - **Tables** paste into Excel or Google Sheets as separate cells, and can be saved as CSV or Excel files (macOS 26 or later). Lists that stack a price, change and percentage, such as stock watchlists, are split into columns.
@@ -65,6 +76,7 @@ Voice input needs macOS 26 or later and understands Korean or English, whichever
 | QR codes and barcodes | Yes | Yes | Yes |
 | Web page text and tables | Yes | Yes | – |
 | Voice input | Yes | – | – |
+| Pronunciation practice | Yes | – | – |
 | Summary, to-dos and refining with an AI model | Yes | Yes | Yes |
 | Summary and to-dos on the device | With Apple Intelligence | – | – |
 | Refining on the device | With Apple Intelligence | – | – |
@@ -95,7 +107,7 @@ Snapi guides you through these on first launch.
 | Permission | Used for |
 |---|---|
 | Device Control and Data Access (Accessibility on earlier versions) | Reading the selected text, replacing it, reading web page text, and typing dictated text |
-| Microphone | Voice input. Recording happens only while you use it |
+| Microphone | Voice input and pronunciation practice. Recording happens only while you use them |
 | Screen & System Audio Recording (Screen Recording on earlier versions) | Reading an area of the screen. Restart Snapi after allowing it |
 
 ## Set up translation
@@ -111,6 +123,7 @@ Snapi guides you through these on first launch.
 - Apple translation, text recognition, code reading and on-device summaries stay on your device.
 - With an AI model, the text is sent to the provider you chose. On a Mac, a screen image is sent only when you click **Retry with Image** or **Send Image**. On Windows, translating a screen area always sends the image.
 - Voice is turned into text on your Mac, and the recording is deleted as soon as it is read. Audio is never sent anywhere; the text goes to Gemini only if you turn on AI tidy, and to your translation engine if you press `T`.
+- Pronunciation practice turns speech into text on your Mac and deletes the recording. Words you miss are kept as text in a file on your Mac until you clear them. **AI Pronunciation Guide** sends the practice text and the recognized text to your AI provider, only when you click it.
 - API keys and sign-in tokens are stored only in the macOS Keychain or Windows Credential Manager.
 - Captured images are deleted as soon as they are read.
 - The update check asks GitHub for the latest version number and sends no personal data. As with any request, GitHub sees your IP address.

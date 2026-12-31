@@ -135,7 +135,7 @@ pub struct Settings {
     pub refine_shortcut: String,
     pub page_shortcut: String,
     pub voice_shortcut: String,
-    pub voice_language: String, // 음성 입력에서 말하는 언어: "Korean", "English". 비어 있으면 화면·번역 언어를 따른다
+    pub voice_language: String, // 음성 인식 언어: "Korean", "English" 는 고정, 그 밖(비어 있음, "Input")은 입력 소스를 따른다
     pub voice_tidy: VoiceTidy,  // 받아쓴 글을 다듬는 방법. 기본은 사용 안 함
     pub voice_sound: bool,      // 음성 입력의 시작·완료·시간 임박 효과음
     pub voice_english: bool,    // 한글로 받아써진 영어 낱말을 영어로 쓴다. 기본은 꺼짐
@@ -199,7 +199,16 @@ impl Settings {
         }
     }
 
-    /// 음성 인식에 쓸 지역 코드
+    /// 설정에서 고정한 음성 인식 언어. 없으면 입력 소스를 따른다.
+    pub fn voice_fixed(&self) -> Option<&'static str> {
+        match self.voice_language.as_str() {
+            "Korean" => Some("ko-KR"),
+            "English" => Some("en-US"),
+            _ => None,
+        }
+    }
+
+    /// 고정한 언어. 고정하지 않았고 입력 소스가 한·영이 아니면 화면·번역 언어를 따른다.
     pub fn voice_locale(&self) -> &'static str {
         // 시스템 첫 언어가 영어여도 Snapi 를 한국어로 쓰면 한국어로 말한다.
         let korean = self.ui_language == UiLanguage::Ko || self.language == "Korean";
@@ -495,6 +504,9 @@ mod tests {
         assert_eq!(s.model(), "gemini-3.8-flash");
         assert_eq!(s.text_shortcut, shortcut("T"));
         assert_eq!(s.voice_tidy, VoiceTidy::Off);
+        assert_eq!(s.voice_fixed(), None); // 기본은 입력 소스를 따른다
+        let fixed = |v: &str| Settings { voice_language: v.into(), ..Default::default() }.voice_fixed();
+        assert_eq!((fixed("Korean"), fixed("English"), fixed("Input")), (Some("ko-KR"), Some("en-US"), None));
         assert!(s.voice_sound);
         assert!(!s.voice_english);
         assert_eq!(serde_json::from_str::<VoiceTidy>("\"words\"").unwrap(), VoiceTidy::Off);

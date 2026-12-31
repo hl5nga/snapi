@@ -173,7 +173,7 @@ fn begin(app: &AppHandle) {
     // 알림이나 결과 창 때문에 Snapi 가 앞에 있으면 원래 앱에 초점을 돌려준다.
     // 그렇지 않으면 받아쓴 글을 넣을 곳을 잃는다.
     let shown = |label| app.get_webview_window(label).is_some_and(|w| w.is_visible().unwrap_or(false));
-    let ours = shown("main") || (selection::origin().is_none() && !shown("settings"));
+    let ours = shown("main") || (selection::origin().is_none() && !shown("settings") && !shown("practice"));
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.hide();
     }
@@ -183,6 +183,10 @@ fn begin(app: &AppHandle) {
     }
     let _ = ours;
     let origin = selection::origin(); // 아직 None 이면 말이 끝날 때 다시 본다
+    {
+        let settings = state.settings.lock().unwrap();
+        apple::voice_language(settings.voice_fixed(), settings.voice_locale());
+    }
     if state.settings.lock().unwrap().voice_tidy == VoiceTidy::Gemini {
         tauri::async_runtime::spawn(translator::warm_tidy());
     }
@@ -248,12 +252,13 @@ fn finish(app: &AppHandle, translate: bool) {
         }
     };
     sync_keys(app);
+    // 말하는 중에 입력 소스를 바꿨을 수 있어 끝날 때의 언어로 받아 적는다.
+    let language = apple::voice_locale();
     show_status(app, tr("… 받아쓰는 중", "… Transcribing", "… Đang chuyển thành chữ"));
     mark(app, Mark::Working, tr("받아쓰는 중", "Transcribing", "Đang chép"));
     let settings = state.settings.lock().unwrap().clone();
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let language = settings.voice_locale();
         let heard = tauri::async_runtime::spawn_blocking(move || apple::voice_stop(language)).await;
         // 기록을 부르는 말이면 다듬지 않고 바로 처리한다.
         if let Ok(Ok(raw)) = &heard {

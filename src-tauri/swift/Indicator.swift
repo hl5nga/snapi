@@ -2,13 +2,45 @@
 // 초점을 가져가면 받아쓴 글이 원래 입력 칸에 들어가지 않으므로, 활성화되지 않는 패널이다.
 // 클릭은 기록 목록을 보여줄 때만 받는다.
 import AppKit
+import Carbon.HIToolbox
 
-private let panelSize = NSSize(width: 280, height: 44)
+private let panelSize = NSSize(width: 312, height: 44)
 private let listWidth: CGFloat = 380
 private let rowHeight: CGFloat = 30
 private let footerHeight: CGFloat = 24
 /// 이만큼 아무 소리도 없으면 마이크를 확인하라고 알린다.
 private let quietAfter: TimeInterval = 3
+
+/// 음성 인식 언어: 1 한국어, 2 영어
+/// fixed 는 설정에서 고정한 언어(0 이면 입력 소스를 따른다), fallback 은 입력 소스가 한·영이 아닐 때 쓴다.
+private final class VoiceLanguage: @unchecked Sendable {
+    var fixed: Int32 = 0
+    var fallback: Int32 = 1
+
+    /// 입력 소스 함수는 메인 스레드에서만 부른다.
+    func code() -> Int32 {
+        if fixed != 0 { return fixed }
+        let source = TISCopyCurrentKeyboardInputSource().takeRetainedValue()
+        guard let pointer = TISGetInputSourceProperty(source, kTISPropertyInputSourceLanguages),
+              let first = (Unmanaged<CFArray>.fromOpaque(pointer).takeUnretainedValue() as? [String])?.first
+        else { return fallback }
+        return first.hasPrefix("ko") ? 1 : first.hasPrefix("en") ? 2 : fallback
+    }
+}
+
+private let voiceLanguage = VoiceLanguage()
+
+@_cdecl("st_voice_language")
+public func stVoiceLanguage(_ fixed: Int32, _ fallback: Int32) {
+    voiceLanguage.fixed = fixed
+    voiceLanguage.fallback = fallback
+}
+
+/// 지금 받아 적을 언어
+@_cdecl("st_voice_code")
+public func stVoiceCode() -> Int32 {
+    Thread.isMainThread ? voiceLanguage.code() : DispatchQueue.main.sync { voiceLanguage.code() }
+}
 
 enum IndicatorState: Int32 {
     case hidden, listening, working, notice, list, ending
@@ -48,6 +80,7 @@ final class IndicatorView: NSView {
     var state = IndicatorState.listening
     var label = ""
     var level: CGFloat = 0 // 0...1
+    var language = "" // 받아 적을 언어: "한", "A"
     var phase: CGFloat = 0
     var rows: [String] = []
     var footer = ""
@@ -163,7 +196,12 @@ final class IndicatorView: NSView {
             .font: NSFont.systemFont(ofSize: 12, weight: .medium), .foregroundColor: colors.text, .paragraphStyle: style,
         ])
         let size = text.size()
-        text.draw(in: NSRect(x: wave.maxX + 12, y: bounds.midY - size.height / 2, width: bounds.width - wave.maxX - 24, height: size.height))
+        text.draw(in: NSRect(x: wave.maxX + 12, y: bounds.midY - size.height / 2, width: bounds.width - wave.maxX - 54, height: size.height))
+
+        let badge = NSRect(x: bounds.width - 36, y: bounds.midY - 11, width: 22, height: 22)
+        colors.wave.withAlphaComponent(0.2).setFill()
+        NSBezierPath(roundedRect: badge, xRadius: 6, yRadius: 6).fill()
+        write(language, in: badge, color: colors.text, center: true)
     }
 }
 
@@ -215,6 +253,8 @@ private final class Indicator: @unchecked Sendable {
         if state == .ending { ends = Date().addingTimeInterval(10) }
         self.label = label
         self.quiet = quiet
+        // 듣는 동안에는 tick 이 갱신하고, 처리 중에는 마지막 값을 둔다.
+        if state == .listening || state == .ending { view.language = voiceLanguage.code() == 1 ? "한" : "A" }
         if state == .listening {
             started = Date()
             heard = false
@@ -259,6 +299,7 @@ private final class Indicator: @unchecked Sendable {
     private func tick() {
         if view.state == .listening || view.state == .ending {
             let level = voiceLevel()
+            view.language = voiceLanguage.code() == 1 ? "한" : "A" // 말하는 중에 입력 소스를 바꿀 수 있다
             // 시작 효과음이 마이크에 들어간 것은 말소리로 치지 않는다.
             heard = heard || (level > 0.08 && Date().timeIntervalSince(started) > 0.5)
             // 커질 때는 바로, 작아질 때는 천천히

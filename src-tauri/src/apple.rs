@@ -112,6 +112,33 @@ pub fn voice_start() -> Result<(), Failure> {
     voice_reply(unsafe { st_voice_start(ui.as_ptr()) }).map(|_| ())
 }
 
+/// 음성 인식 언어를 정한다. fixed 가 없으면 입력 소스를 따르고, 한·영이 아닌 입력 소스면 fallback 을 쓴다.
+#[cfg(target_os = "macos")]
+pub fn voice_language(fixed: Option<&str>, fallback: &str) {
+    extern "C" {
+        fn st_voice_language(fixed: i32, fallback: i32);
+    }
+    let code = |locale: &str| if locale.starts_with("ko") { 1 } else { 2 };
+    unsafe { st_voice_language(fixed.map_or(0, code), code(fallback)) }
+}
+
+/// 지금 받아 적을 언어
+#[cfg(target_os = "macos")]
+pub fn voice_locale() -> &'static str {
+    extern "C" {
+        fn st_voice_code() -> i32;
+    }
+    if unsafe { st_voice_code() } == 1 { "ko-KR" } else { "en-US" }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn voice_language(_: Option<&str>, _: &str) {}
+
+#[cfg(not(target_os = "macos"))]
+pub fn voice_locale() -> &'static str {
+    "en-US"
+}
+
 /// 녹음을 끝내고 받아쓴 글을 돌려준다. 메인 스레드에서 부르지 않는다.
 #[cfg(target_os = "macos")]
 pub fn voice_stop(locale: &str) -> Result<String, Failure> {
@@ -122,6 +149,67 @@ pub fn voice_stop(locale: &str) -> Result<String, Failure> {
     let ui = std::ffi::CString::new(i18n::current().code()).map_err(|e| e.to_string())?;
     voice_reply(unsafe { st_voice_stop(locale.as_ptr(), ui.as_ptr()) })
 }
+
+/// 마지막으로 받아 적은 녹음의 길이(초)와 가장 큰 소리(0...1)
+#[cfg(target_os = "macos")]
+pub fn voice_measure() -> (f64, f64) {
+    extern "C" {
+        fn st_voice_seconds() -> f64;
+        fn st_voice_peak() -> f64;
+    }
+    unsafe { (st_voice_seconds(), st_voice_peak()) }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn voice_measure() -> (f64, f64) {
+    (0.0, 0.0)
+}
+
+/// 언어("ko", "en")의 음성 목록(JSON)
+#[cfg(target_os = "macos")]
+pub fn tts_voices(language: &str) -> String {
+    extern "C" {
+        fn st_tts_voices(language: *const std::ffi::c_char) -> *mut std::ffi::c_char;
+        fn free(pointer: *mut std::ffi::c_void);
+    }
+    let Ok(language) = std::ffi::CString::new(language) else { return "[]".into() };
+    let pointer = unsafe { st_tts_voices(language.as_ptr()) };
+    if pointer.is_null() {
+        return "[]".into();
+    }
+    let json = unsafe { std::ffi::CStr::from_ptr(pointer) }.to_string_lossy().into_owned();
+    unsafe { free(pointer.cast()) };
+    json
+}
+
+/// voice 는 tts_voices 의 id, rate 는 보통이 1
+#[cfg(target_os = "macos")]
+pub fn tts_speak(text: &str, voice: &str, rate: f32) {
+    extern "C" {
+        fn st_tts_speak(text: *const std::ffi::c_char, voice: *const std::ffi::c_char, rate: f32);
+    }
+    let (Ok(text), Ok(voice)) = (std::ffi::CString::new(text), std::ffi::CString::new(voice)) else { return };
+    unsafe { st_tts_speak(text.as_ptr(), voice.as_ptr(), rate) }
+}
+
+#[cfg(target_os = "macos")]
+pub fn tts_stop() {
+    extern "C" {
+        fn st_tts_stop();
+    }
+    unsafe { st_tts_stop() }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn tts_voices(_: &str) -> String {
+    "[]".into()
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn tts_speak(_: &str, _: &str, _: f32) {}
+
+#[cfg(not(target_os = "macos"))]
+pub fn tts_stop() {}
 
 #[cfg(target_os = "macos")]
 pub fn voice_cancel() {

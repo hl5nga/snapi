@@ -218,8 +218,7 @@ async function load() {
   $("voiceTidy").value = s.voiceTidy;
   $("voiceSound").checked = s.voiceSound;
   $("voiceEnglish").checked = s.voiceEnglish;
-  // 고른 적이 없으면 settings.rs 의 voice_locale 과 같은 규칙으로 보여준다.
-  if (!s.voiceLanguage) $("voiceLanguage").value = s.uiLanguage === "ko" || s.language === "Korean" ? "Korean" : "English";
+  if (!s.voiceLanguage) $("voiceLanguage").value = "Input"; // 고른 적이 없으면 입력 소스를 따른다
   $("autostart").checked = view.autostart;
   $("checkUpdates").checked = s.checkUpdates;
   $("engine").querySelector('[value="apple"]').disabled = !view.appleAvailable;

@@ -22,6 +22,7 @@ mod update;
 mod voice;
 mod english;
 mod voice_history;
+mod practice;
 #[cfg(windows)]
 #[path = "windows/ocr.rs"]
 mod ocr;
@@ -208,6 +209,13 @@ fn place_near_mouse(app: &AppHandle, window: &tauri::WebviewWindow) {
     let x = (mouse.x + 12.0).min(max_x).max(origin.x as f64);
     let y = (mouse.y + 12.0).min(max_y).max(origin.y as f64);
     let _ = window.set_position(PhysicalPosition::new(x, y));
+}
+
+fn show_practice(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(practice::WINDOW) {
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
 }
 
 fn show_settings(app: &AppHandle) {
@@ -1499,6 +1507,7 @@ fn tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let voice = shortcut_item(app, "voice", voice_label, &current.voice_shortcut)?;
     #[cfg(target_os = "macos")]
     apple::menu_badge(voice_label, if current.voice_shortcut == FN_KEY { "Fn" } else { "" });
+    let practice = MenuItem::with_id(app, "practice", tr("발음 연습…", "Pronunciation Practice…", "Luyện phát âm…"), true, None::<&str>)?;
     let languages = Submenu::new(app, tr("번역 언어", "Translate To", "Dịch sang"), true)?;
     for (value, name) in LANGUAGES {
         languages.append(&CheckMenuItem::with_id(
@@ -1519,12 +1528,13 @@ fn tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     )?;
     let first = PredefinedMenuItem::separator(app)?;
     let second = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&text, &refine, &capture, &copy, &page, &voice, &first, &languages, &second, &settings, &quit])?;
+    let menu = Menu::with_items(app, &[&text, &refine, &capture, &copy, &page, &voice, &practice, &first, &languages, &second, &settings, &quit])?;
     if !cfg!(target_os = "macos") {
         menu.remove(&page)?;
         menu.remove(&voice)?;
+        menu.remove(&practice)?;
     }
-    let below_actions = if cfg!(target_os = "macos") { 6 } else { 4 };
+    let below_actions = if cfg!(target_os = "macos") { 7 } else { 4 };
     let count = app.state::<AppState>().basket.lock().unwrap().len();
     if count > 0 {
         let label = format!("{} ({count})", tr("담기 목록", "Collected", "Danh sách đã gom"));
@@ -1569,6 +1579,7 @@ fn set_titles(app: &AppHandle) -> tauri::Result<()> {
     for (label, title) in [
         ("main", tr("번역", "Translation", "Bản dịch")),
         ("settings", tr("Snapi 설정", "Snapi Settings", "Cài đặt Snapi")),
+        (practice::WINDOW, tr("발음 연습", "Pronunciation Practice", "Luyện phát âm")),
     ] {
         if let Some(window) = app.get_webview_window(label) {
             window.set_title(title)?;
@@ -1656,6 +1667,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
             "voice" => start(app, Action::Voice),
             "basket" => open_basket(app),
             "recent" => flow::open_recent(app),
+            "practice" => show_practice(app),
             "settings" => show_settings(app),
             "update" => open_download(),
             "quit" => app.exit(0),
@@ -1698,6 +1710,15 @@ pub fn run() {
             copy_code,
             open_code,
             get_appearance,
+            practice::practice_voices,
+            practice::practice_speak,
+            practice::practice_hush,
+            practice::practice_guide,
+            practice::practice_start,
+            practice::practice_stop,
+            practice::practice_cancel,
+            practice::practice_weak,
+            practice::practice_clear,
             get_settings,
             save_settings,
             get_status,
@@ -1792,6 +1813,9 @@ pub fn run() {
                     return capture::win::finish(window.app_handle(), None);
                 }
                 let _ = window.hide();
+                if window.label() == practice::WINDOW {
+                    practice::cancel(window.app_handle());
+                }
                 if window.label() == "main" {
                     let _ = window.emit_to("main", "quiet", ());
                     flow::begin(&window.app_handle().state::<AppState>()); // 진행 중인 번역을 멈춘다

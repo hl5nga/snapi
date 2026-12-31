@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body class="practice">
+  <section class="group">
+    <div class="row">
+      <label for="language" data-i18n="pLanguage"></label>
+      <select id="language"><option value="ko">한국어</option><option value="en">English</option></select>
+    </div>
+    <div class="row">
+      <label for="mode" data-i18n="pMode"></label>
+      <select id="mode"><option value="word" data-i18n="pModeWord"></option><option value="sentence" data-i18n="pModeSentence"></option></select>
+    </div>
+    <div class="row">
+      <label for="set" data-i18n="pSet"></label>
+      <select id="set">
+        <option value="ten" data-i18n="pTen"></option>
+        <option value="twenty" data-i18n="pTwenty"></option>
+        <option value="pairs" data-i18n="pPairs"></option>
+        <option value="mine" data-i18n="pMine"></option>
+        <option value="weak" data-i18n="pWeak"></option>
+      </select>
+    </div>
+    <form class="row" id="add" hidden>
+      <input id="typed" type="text" maxlength="120" autocomplete="off" spellcheck="false">
+      <button type="submit" data-i18n="pAdd"></button>
+    </form>
+  </section>
+
+  <section class="group stage">
+    <small id="count"></small>
+    <div id="word" lang="ko"></div>
+    <div class="buttons">
+      <button type="button" id="previous" data-i18n="pPrevious"></button>
+      <button type="button" id="listen" data-i18n="pListen"></button>
+      <button type="button" id="record" class="primary"></button>
+      <button type="button" id="next" data-i18n="pNext"></button>
+    </div>
+    <details id="sound">
+      <summary></summary>
+    <div class="row">
+      <label for="voice" data-i18n="pVoice"></label>
+      <select id="voice"></select>
+    </div>
+    <div class="row">
+      <label for="speed" data-i18n="pSpeed"></label>
+      <select id="speed">
+        <option value="0.6" data-i18n="pSlow"></option>
+        <option value="1" data-i18n="pNormal"></option>
+        <option value="1.2" data-i18n="pFast"></option>
+      </select>
+    </div>
+    </details>
+    <div id="result" aria-live="polite"></div>
+  </section>
+
+  <section class="group">
+    <div class="row"><strong data-i18n="pHistory"></strong><button type="button" id="clear" data-i18n="pClear"></button></div>
+    <ul id="weak"></ul>
+  </section>
+
+  <script src="i18n.js"></script>
+  <script src="practice.js"></script>
+</body>
+</html>

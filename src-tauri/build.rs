@@ -42,5 +42,6 @@ fn build_swift() {
     println!("cargo:rustc-link-search=native={sdk}/usr/lib/swift");
     println!("cargo:rustc-link-search=native={toolchain}/lib/swift/macosx");
     println!("cargo:rustc-link-lib=static=apple_translate");
+    println!("cargo:rustc-link-lib=framework=Carbon"); // 입력 소스 확인
     println!("cargo:rustc-link-arg=-Wl,-rpath,/usr/lib/swift");
 }
